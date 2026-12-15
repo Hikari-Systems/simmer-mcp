@@ -172,8 +172,12 @@ services:
     depends_on:
       hydra-migrate: { condition: service_completed_successfully }
 
+  # Built from source: the published :develop image predates the controller's
+  # OpenTelemetry, so it would send nothing to the collector.
   hs-login-controller:
-    image: ghcr.io/hikari-systems/hs-login-controller:develop
+    build:
+      context: ${LOGIN_CONTROLLER_SRC:-../hs-login-controller}
+      target: runtime
     volumes:
       - ./dev/login-controller/config.json:/app/config.json:ro
     depends_on: [hydra, kratos]
