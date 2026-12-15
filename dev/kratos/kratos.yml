@@ -1,6 +1,8 @@
-# Kratos for simmer-mcp's dev stack: email and password, and password recovery
-# by a code sent to mailpit-auth. No registration, no verification, no social
-# login: identities are created by the seed service through the admin API. Adapted from hs-login-controller's
+# Kratos for simmer-mcp's dev stack: email and password; self-registration,
+# email verification and password recovery, each by a code sent to mailpit-auth.
+# No social login. Login requires a verified address: simmer-mcp's access lists
+# are emails, so an address on a list must be proven before it signs in.
+# The seed service creates the test identities, already verified. Adapted from hs-login-controller's
 # dev/kratos/kratos.yml.
 version: v26.2.0
 
@@ -8,14 +10,14 @@ dsn: postgres://kratos:kratos@kratos-db:5432/kratos?sslmode=disable&max_conns=10
 
 serve:
   public:
-    base_url: http://auth.lvh.me:18080/api/auth/
+    base_url: https://auth.lvh.me:18080/api/auth/
   admin:
     base_url: http://kratos:4434/
 
 selfservice:
-  default_browser_return_url: http://auth.lvh.me:18080/
+  default_browser_return_url: https://auth.lvh.me:18080/
   allowed_return_urls:
-    - http://auth.lvh.me:18080
+    - https://auth.lvh.me:18080
 
   methods:
     password:
@@ -44,28 +46,42 @@ selfservice:
 
   flows:
     error:
-      ui_url: http://auth.lvh.me:18080/error
+      ui_url: https://auth.lvh.me:18080/error
     login:
-      ui_url: http://auth.lvh.me:18080/login
+      ui_url: https://auth.lvh.me:18080/login
       lifespan: 10m
+      after:
+        hooks:
+          - hook: require_verified_address
     registration:
-      enabled: false
-      ui_url: http://auth.lvh.me:18080/login
+      enabled: true
+      ui_url: https://auth.lvh.me:18080/registration
+      lifespan: 15m
+      # One form (email, name, password), not Kratos' two-step registration.
+      enable_legacy_one_step: true
+      after:
+        password:
+          hooks:
+            # No session yet: the address is verified first, then the user signs in.
+            - hook: show_verification_ui
     # Where a recovered user sets a new password (and a signed-in one can).
     settings:
-      ui_url: http://auth.lvh.me:18080/settings
+      ui_url: https://auth.lvh.me:18080/settings
       privileged_session_max_age: 15m
     recovery:
       enabled: true
       use: code
-      ui_url: http://auth.lvh.me:18080/recovery
+      ui_url: https://auth.lvh.me:18080/recovery
       lifespan: 15m
       notify_unknown_recipients: false
     verification:
-      enabled: false
+      enabled: true
+      use: code
+      ui_url: https://auth.lvh.me:18080/verification
+      lifespan: 15m
     logout:
       after:
-        default_browser_return_url: http://auth.lvh.me:18080/
+        default_browser_return_url: https://auth.lvh.me:18080/
 
 secrets:
   cookie:

@@ -10,8 +10,8 @@
   },
   "simmer": { "url": "http://simmer:8080" },
   "oidc": {
-    "issuer": "http://auth.lvh.me:18080/",
-    "audience": "http://mcp.lvh.me:18080/mcp",
+    "issuer": "https://auth.lvh.me:18080/",
+    "audience": "https://mcp.lvh.me:18080/mcp",
     "jwksUri": "http://hydra:4444/.well-known/jwks.json",
     "kratosAdminUrl": "http://kratos:4434"
   },

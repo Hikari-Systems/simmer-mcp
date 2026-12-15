@@ -1,23 +1,48 @@
-# One port, two names (both resolve to 127.0.0.1 through lvh.me, and to this
+# One port, two names, both HTTPS (both resolve to 127.0.0.1 through lvh.me, and to this
 # container inside the compose network through its aliases):
 #
 #   auth.lvh.me:18080  the identity stack: Hydra (the issuer), Kratos under
 #                      /api/auth, hs-login-controller under /api, and the login
 #                      page, which simmer-mcp serves
 #   mcp.lvh.me:18080   simmer-mcp: /mcp and its OAuth metadata
+#
+# Both are HTTPS, from Caddy's own local CA: Claude Code refuses to send an OAuth
+# token request over plain HTTP to anything but localhost/127.0.0.1/::1, and a
+# container cannot use "localhost" for a name it shares with the host. The CA
+# lives in Caddy's data directory, bind-mounted at dev/caddy-data, so the host
+# (NODE_EXTRA_CA_CERTS, the e2e tests) and the containers (SSL_CERT_FILE) trust
+# dev/caddy-data/root.crt (copied out readable by the caddy-ca service).
 {
-	auto_https off
 	admin off
+	local_certs
+	skip_install_trust
+	auto_https disable_redirects
 }
 
-http://auth.lvh.me:18080 {
+https://auth.lvh.me:18080 {
+	tls internal
 	handle_path /api/auth/* {
 		reverse_proxy kratos:4433
 	}
 	handle /api/* {
 		reverse_proxy hs-login-controller:3000
 	}
-	@page path / /login /recovery /settings /oauth/login /oauth/consent /oauth/logout /error
+	# RFC 8707 `resource` -> Ory `audience` on the authorization request, as
+	# hs-backend-spot's sites/013-sso.conf does in front of production Hydra:
+	# Hydra ignores `resource`, which is all MCP clients (Claude Code) send, so
+	# without this their tokens carry no `aud` and the MCP server refuses them.
+	@authorize {
+		path /oauth2/auth
+		query resource=*
+	}
+	handle @authorize {
+		uri query {
+			+audience {query.resource}
+			-resource
+		}
+		reverse_proxy hydra:4444
+	}
+	@page path / /login /registration /verification /recovery /settings /oauth/login /oauth/consent /oauth/logout /error
 	handle @page {
 		reverse_proxy simmer-mcp:3000
 	}
@@ -26,6 +51,7 @@ http://auth.lvh.me:18080 {
 	}
 }
 
-http://mcp.lvh.me:18080 {
+https://mcp.lvh.me:18080 {
+	tls internal
 	reverse_proxy simmer-mcp:3000
 }

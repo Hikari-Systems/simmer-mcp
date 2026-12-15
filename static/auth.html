@@ -21,9 +21,9 @@
 <body>
 <main id="app"><p class="muted">Loading…</p></main>
 <script>
-// The login, recovery, settings, consent and logout page for simmer-mcp's
-// identity stack: Kratos (email + password; recovery by emailed code), Hydra
-// (OAuth2), hs-login-controller (/api).
+// The login, registration, verification, recovery, settings, consent and logout
+// page for simmer-mcp's identity stack: Kratos (email + password; registration,
+// verification and recovery by emailed code), Hydra (OAuth2), hs-login-controller (/api).
 // Everything here is same-origin on the auth host; this page holds no state.
 "use strict";
 const app = document.getElementById("app");
@@ -80,7 +80,9 @@ async function loginForm(flowId) {
   // OAuth login this flow belongs to can carry on.
   const back = r.body.return_to ? "?return_to=" + encodeURIComponent(r.body.return_to) : "";
   const forgot = el("p", { class: "muted" },
-    el("a", { href: "/api/auth/self-service/recovery/browser" + back, text: "Forgot your password?" }));
+    el("a", { href: "/api/auth/self-service/recovery/browser" + back, text: "Forgot your password?" }),
+    " · ",
+    el("a", { href: "/api/auth/self-service/registration/browser" + back, text: "Create an account" }));
   const nodes = [el("h1", { text: "Sign in to Simmer" })];
   for (const m of messages) nodes.push(el("p", { class: "msg", text: m.text }));
   nodes.push(form, forgot);
@@ -91,16 +93,22 @@ async function loginForm(flowId) {
 // Any other Kratos flow (recovery, settings), drawn from its own ui.nodes: a
 // flow changes shape as it goes (email, then code; then the new password), so
 // the page shows whatever the flow says. Only the groups this stack uses.
-async function kratosFlow(kind, flowId, title) {
+async function kratosFlow(kind, flowId, title, groups = ["default", "code", "password"]) {
   const r = await call("/api/auth/self-service/" + kind + "/flows?id=" + encodeURIComponent(flowId));
   if (r.status !== 200) { location.replace("/api/auth/self-service/" + kind + "/browser"); return; }
   const ui = r.body.ui;
-  const groups = ["default", "code", "password"];
   const form = el("form", { method: ui.method || "POST", action: ui.action });
   let first = null;
   for (const n of ui.nodes || []) {
     const a = n.attributes || {};
-    if (n.type !== "input" || !groups.includes(n.group)) continue;
+    if (!groups.includes(n.group)) continue;
+    if (n.type === "a") {
+      // e.g. verification's "Continue" once the code is accepted.
+      const text = (a.title && a.title.text) || "Continue";
+      form.append(el("p", {}, el("a", { href: a.href, text })));
+      continue;
+    }
+    if (n.type !== "input") continue;
     const label = (n.meta && n.meta.label && n.meta.label.text) || a.name;
     if (a.type === "hidden") {
       form.append(el("input", { type: "hidden", name: a.name, value: a.value ?? "" }));
@@ -203,6 +211,13 @@ async function home() {
       if (q.get("flow")) await loginForm(q.get("flow"));
       else if (q.get("login_challenge")) await loginChallenge(q.get("login_challenge"));
       else location.replace("/api/auth/self-service/login/browser");
+    } else if (p === "/registration") {
+      // The password group only: no sign-up by code.
+      if (q.get("flow")) await kratosFlow("registration", q.get("flow"), "Create a Simmer account", ["default", "password"]);
+      else location.replace("/api/auth/self-service/registration/browser");
+    } else if (p === "/verification") {
+      if (q.get("flow")) await kratosFlow("verification", q.get("flow"), "Verify your email address");
+      else location.replace("/api/auth/self-service/verification/browser");
     } else if (p === "/recovery") {
       if (q.get("flow")) await kratosFlow("recovery", q.get("flow"), "Reset your password");
       else location.replace("/api/auth/self-service/recovery/browser");

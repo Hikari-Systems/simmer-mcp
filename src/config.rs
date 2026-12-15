@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn canonical_urls() {
-        assert!(canonical_resource_url("http://mcp.lvh.me:18080/mcp").is_ok());
+        assert!(canonical_resource_url("https://mcp.lvh.me:18080/mcp").is_ok());
         assert!(canonical_resource_url("https://simmer-mcp.example.com/mcp").is_ok());
         for bad in [
             "mcp.example.com/mcp",
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn host_of_strips_port() {
         assert_eq!(
-            host_of("http://mcp.lvh.me:18080/mcp").as_deref(),
+            host_of("https://mcp.lvh.me:18080/mcp").as_deref(),
             Some("mcp.lvh.me")
         );
         assert_eq!(

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 
-const AUTH: &str = "http://auth.lvh.me:18080";
-const MCP: &str = "http://mcp.lvh.me:18080/mcp";
+const AUTH: &str = "https://auth.lvh.me:18080";
+const MCP: &str = "https://mcp.lvh.me:18080/mcp";
 const WARMING: &str = "http://127.0.0.1:18025";
 const OVERFLOW: &str = "http://127.0.0.1:18026";
 const JAEGER: &str = "http://127.0.0.1:26686";
@@ -39,8 +39,24 @@ fn password() -> String {
 
 // ─── OAuth: the browser's part, by hand ──────────────────────────────────
 
+/// Caddy's local CA: the two public names are HTTPS (see dev/caddy/Caddyfile).
+fn caddy_ca() -> reqwest::Certificate {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/dev/caddy-data/root.crt");
+    let pem = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e} (is the stack up?)"));
+    reqwest::Certificate::from_pem(&pem).unwrap()
+}
+
+/// A plain client that trusts Caddy's CA.
+fn http() -> Client {
+    Client::builder()
+        .add_root_certificate(caddy_ca())
+        .build()
+        .unwrap()
+}
+
 fn browser() -> Client {
     Client::builder()
+        .add_root_certificate(caddy_ca())
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -122,7 +138,8 @@ async fn token(email: &str, scope: &str) -> String {
             ("redirect_uri", REDIRECT),
             ("scope", scope),
             ("state", "e2e-state-0123456789"),
-            ("audience", MCP),
+            // RFC 8707, as Claude Code sends it; Caddy turns it into Hydra's `audience`.
+            ("resource", MCP),
         ])
         .send()
         .await
@@ -256,6 +273,7 @@ impl Mcp {
     fn new(token: Option<String>) -> Self {
         Self {
             http: Client::builder()
+                .add_root_certificate(caddy_ca())
                 .timeout(Duration::from_secs(180))
                 .build()
                 .unwrap(),
@@ -425,7 +443,9 @@ fn send_many(n: usize, tag: &str) {
 }
 
 async fn mailpit_total(base: &str) -> u64 {
-    let v: Value = reqwest::get(format!("{base}/api/v1/messages?limit=1"))
+    let v: Value = http()
+        .get(format!("{base}/api/v1/messages?limit=1"))
+        .send()
         .await
         .unwrap()
         .json()
@@ -497,18 +517,19 @@ async fn no_token_is_401_pointing_at_the_resource_metadata() {
     let h = a.www_authenticate.unwrap();
     assert!(
         h.contains(
-            "resource_metadata=\"http://mcp.lvh.me:18080/.well-known/oauth-protected-resource/mcp\""
+            "resource_metadata=\"https://mcp.lvh.me:18080/.well-known/oauth-protected-resource/mcp\""
         ),
         "{h}"
     );
 
-    let prm: Value =
-        reqwest::get("http://mcp.lvh.me:18080/.well-known/oauth-protected-resource/mcp")
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+    let prm: Value = http()
+        .get("https://mcp.lvh.me:18080/.well-known/oauth-protected-resource/mcp")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(prm["resource"], MCP, "{prm}");
     let scopes = prm["scopes_supported"].to_string();
     assert!(
@@ -797,41 +818,62 @@ async fn kratos_password_ok(email: &str, password: &str) -> bool {
     status == StatusCode::OK
 }
 
-/// The newest recovery code mailed to `to`, waiting for Kratos' courier.
+/// The newest code (recovery or verification) mailed to `to`, waiting for
+/// Kratos' courier.
 async fn recovery_code(to: &str) -> String {
+    code_for(to, None).await
+}
+
+/// The code mailed to `to`, for the Kratos flow `flow` when given: an
+/// unverified sign-in attempt mails a fresh code for a flow of its own, so the
+/// newest mail is not necessarily the one for the flow in hand. Kratos puts the
+/// code in the subject ("Use code 123456 to …") and the flow in the body's link.
+async fn code_for(to: &str, flow: Option<&str>) -> String {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let list: Value = reqwest::get(format!("{AUTH_MAIL}/api/v1/messages?limit=20"))
+        let list: Value = http()
+            .get(format!("{AUTH_MAIL}/api/v1/messages?limit=50"))
+            .send()
             .await
             .unwrap()
             .json()
             .await
             .unwrap();
-        let id = list["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find_map(|m| {
-                let mine = m["To"].as_array()?.iter().any(|a| a["Address"] == to);
-                mine.then(|| m["ID"].as_str().unwrap().to_string())
-            });
-        if let Some(id) = id {
-            let msg: Value = reqwest::get(format!("{AUTH_MAIL}/api/v1/message/{id}"))
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            let text = msg["Text"].as_str().unwrap_or_default();
-            let code = text
-                .split(|c: char| !c.is_ascii_digit())
-                .find(|w| w.len() == 6)
-                .unwrap_or_else(|| panic!("no 6-digit code in: {text}"));
+        for m in list["messages"].as_array().into_iter().flatten() {
+            let mine = m["To"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|a| a["Address"] == to));
+            if !mine {
+                continue;
+            }
+            if let Some(flow) = flow {
+                let id = m["ID"].as_str().unwrap();
+                let msg: Value = http()
+                    .get(format!("{AUTH_MAIL}/api/v1/message/{id}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if !msg["Text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&format!("flow={flow}"))
+                {
+                    continue;
+                }
+            }
+            let subject = m["Subject"].as_str().unwrap_or_default();
+            let code = subject
+                .split_whitespace()
+                .find(|w| w.len() == 6 && w.chars().all(|c| c.is_ascii_digit()))
+                .unwrap_or_else(|| panic!("no 6-digit code in the subject: {subject}"));
             return code.to_string();
         }
         assert!(
             Instant::now() < deadline,
-            "no recovery mail for {to} in mailpit-auth"
+            "no code for {to} in mailpit-auth"
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -922,7 +964,111 @@ async fn a_forgotten_password_is_reset_with_a_code_mailed_to_mailpit() {
 
     // The page that renders these flows is served on both paths.
     for path in ["/recovery", "/settings"] {
-        let r = reqwest::get(format!("{AUTH}{path}")).await.unwrap();
+        let r = http().get(format!("{AUTH}{path}")).send().await.unwrap();
+        assert!(r.text().await.unwrap().contains("kratosFlow"), "{path}");
+    }
+}
+
+// ─── Registration, then verification before the first sign-in ─────────────
+
+#[tokio::test]
+#[ignore]
+async fn a_new_account_signs_in_only_after_its_address_is_verified() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let who = format!("new-{nanos}@simmer.test");
+    // Not like the address: Kratos refuses a password similar to the identifier.
+    let password = "plum anchor violet lantern 42".to_string();
+
+    // 1. Register: email, name, password on one form.
+    let b = browser();
+    let flow: Value = b
+        .get(format!("{AUTH}/api/auth/self-service/registration/browser"))
+        .header(header::ACCEPT, "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (action, csrf) = form_of(&flow);
+    let (status, registered) = post_form(
+        &b,
+        &action,
+        json!({ "method": "password", "traits.email": who, "traits.name": "New user",
+                "password": password, "csrf_token": csrf }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{registered}");
+    assert!(
+        registered["session"].is_null(),
+        "no session before verification: {registered}"
+    );
+    let verification = registered["continue_with"]
+        .as_array()
+        .and_then(|c| c.iter().find(|x| x["action"] == "show_verification_ui"))
+        .unwrap_or_else(|| panic!("no verification step: {registered}"));
+    let flow_id = verification["flow"]["id"].as_str().unwrap().to_string();
+
+    // 2. Unverified, the password does not sign in.
+    assert!(
+        !kratos_password_ok(&who, &password).await,
+        "an unverified address signed in"
+    );
+
+    // 3. The code from mailpit-auth for this flow verifies the address.
+    let code = code_for(&who, Some(&flow_id)).await;
+    let vflow: Value = b
+        .get(format!("{AUTH}/api/auth/self-service/verification/flows"))
+        .query(&[("id", &flow_id)])
+        .header(header::ACCEPT, "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (action, csrf) = form_of(&vflow);
+    let (status, verified) = post_form(
+        &b,
+        &action,
+        json!({ "method": "code", "code": code, "csrf_token": csrf }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified["state"], "passed_challenge", "{verified}");
+
+    // 4. Now it signs in.
+    assert!(
+        kratos_password_ok(&who, &password).await,
+        "the verified account does not sign in"
+    );
+
+    // An address that already has an account cannot be registered again.
+    let b = browser();
+    let flow: Value = b
+        .get(format!("{AUTH}/api/auth/self-service/registration/browser"))
+        .header(header::ACCEPT, "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (action, csrf) = form_of(&flow);
+    let (status, dup) = post_form(
+        &b,
+        &action,
+        json!({ "method": "password", "traits.email": "rw@simmer.test", "traits.name": "Impostor",
+                "password": password, "csrf_token": csrf }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{dup}");
+
+    for path in ["/registration", "/verification"] {
+        let r = http().get(format!("{AUTH}{path}")).send().await.unwrap();
         assert!(r.text().await.unwrap().contains("kratosFlow"), "{path}");
     }
 }
@@ -941,7 +1087,7 @@ fn tag(span: &Value, key: &str) -> Option<Value> {
 async fn wait_for_reload_span(sha: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
-        let v: Value = reqwest::Client::new()
+        let v: Value = http()
             .get(format!("{JAEGER}/api/traces"))
             .query(&[
                 ("service", "simmer"),

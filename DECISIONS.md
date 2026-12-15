@@ -19,7 +19,12 @@ Asked for directly: `readWriteEmails` and `readOnlyEmails`, scopes `mcp:read` an
 - **An address on both lists is read-write**, with a startup warning.
 - **Emails compare trimmed and case-insensitively.**
 
-**Not required: `email_verified`.** hs-login-controller puts no
+**Registration is open in the dev stack, so login requires a verified address**
+(Kratos' `require_verified_address` hook, added with registration on 2026-12-15).
+Without it, anyone could register an address that is on `readWriteEmails` but has
+no account yet, and get write access. The seeded identities are created verified.
+
+**Not required: `email_verified`** (the claim, as opposed to the Kratos hook above). hs-login-controller puts no
 `email_verified` claim in the token, and hs-utils' profile leaves it unset. The
 email comes from the Kratos identity, and the lists name Kratos identities. In
 this stack registration is closed and identities are created verified. A
@@ -70,6 +75,23 @@ Both resolve to 127.0.0.1 on the host. Inside the compose network they are
 network aliases of the Caddy container, so a container can use the same public
 URLs a browser does. The one exception is JWKS: it is fetched from `hydra:4444`
 directly (`oidc.jwksUri`).
+
+**Both are HTTPS** (2026-12-15), from Caddy's local CA (`tls internal`). Claude
+Code's MCP client refuses to send an OAuth token request over plain HTTP to any
+host but `localhost`, `127.0.0.1` or `::1`, so with `http://auth.lvh.me` the browser
+half of a sign-in succeeded and the token exchange was never sent. Renaming the
+host to `localhost` was not an option: inside a container, `localhost` is the
+container. Caddy runs as the host user and writes its CA into `dev/caddy-data`
+(git-ignored); the `caddy-ca` service copies `root.crt` out readable, and it is
+what `NODE_EXTRA_CA_CERTS`, the e2e tests and simmer-mcp's `SSL_CERT_FILE` trust.
+hs-login-controller's reqwest trusts only compiled-in roots, so its DCR proxy
+forwards to `http://hydra:4444` inside the network instead.
+
+**Caddy turns RFC 8707 `resource` into Ory's `audience`** on `/oauth2/auth`, as
+hs-backend-spot's `sites/013-sso.conf` does in front of production Hydra. Hydra
+ignores `resource`, which is all Claude Code sends, so its tokens came back with no
+audience and simmer-mcp refused them (`InvalidAudience`). The e2e sign-in sends
+`resource`, not `audience`, so the suite takes the path real clients take.
 
 ## M-005 — Restarts are followed to their outcome
 

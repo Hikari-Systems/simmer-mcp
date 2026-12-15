@@ -29,7 +29,7 @@ client='{"client_id":"simmer-mcp-e2e","client_secret":"e2e-client-secret",
   "client_name":"simmer-mcp e2e",
   "grant_types":["authorization_code","refresh_token"],"response_types":["code"],
   "scope":"openid offline_access email profile mcp:read mcp:write",
-  "audience":["http://mcp.lvh.me:18080/mcp"],
+  "audience":["https://mcp.lvh.me:18080/mcp"],
   "redirect_uris":["http://127.0.0.1:9/callback"],
   "token_endpoint_auth_method":"client_secret_post","skip_consent":true}'
 code=$(curl -s -o /tmp/out -w '%{http_code}' -X PUT http://hydra:4445/admin/clients/simmer-mcp-e2e \

@@ -17,13 +17,13 @@ serve:
 
 urls:
   self:
-    issuer: http://auth.lvh.me:18080/
-    public: http://auth.lvh.me:18080/
-  login: http://auth.lvh.me:18080/login
-  consent: http://auth.lvh.me:18080/oauth/consent
-  logout: http://auth.lvh.me:18080/oauth/logout
-  error: http://auth.lvh.me:18080/error
-  post_logout_redirect: http://auth.lvh.me:18080/
+    issuer: https://auth.lvh.me:18080/
+    public: https://auth.lvh.me:18080/
+  login: https://auth.lvh.me:18080/login
+  consent: https://auth.lvh.me:18080/oauth/consent
+  logout: https://auth.lvh.me:18080/oauth/logout
+  error: https://auth.lvh.me:18080/error
+  post_logout_redirect: https://auth.lvh.me:18080/
 
 secrets:
   system:
@@ -75,7 +75,7 @@ webfinger:
       - profile
       - mcp:read
       - mcp:write
-    client_registration_url: http://auth.lvh.me:18080/api/dcr/register
+    client_registration_url: https://auth.lvh.me:18080/api/dcr/register
 
 log:
   level: info

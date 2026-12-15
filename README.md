@@ -1,6 +1,9 @@
 # simmer-mcp
 
-An MCP server for managing one [Simmer](../simmer) — the SMTP relay that warms up
+<!-- current-version: source of truth for the release number. Keep in sync with the git tag, DOCKERHUB.md, and Cargo.toml; enforced by the release CI. -->
+**Current version: `v0.1.0`** ([all releases](https://github.com/Hikari-Systems/simmer-mcp/releases))
+
+An MCP server for managing one [Simmer](https://github.com/Hikari-Systems/simmer) — the SMTP relay that warms up
 a new sending domain. Through it an MCP client (Claude Code, Claude Desktop, …)
 can read Simmer's configuration, change it, restart Simmer onto the change and
 see the outcome, and use Simmer's live controls: pause, today's allowance,
@@ -81,8 +84,8 @@ cargo test --test stack -- --ignored --test-threads=1
 
 | | |
 |---|---|
-| MCP server | http://mcp.lvh.me:18080/mcp |
-| Login page | http://auth.lvh.me:18080/ |
+| MCP server | https://mcp.lvh.me:18080/mcp |
+| Login page | https://auth.lvh.me:18080/ |
 | Mailpit, warming route | http://127.0.0.1:18025 |
 | Mailpit, overflow route | http://127.0.0.1:18026 |
 | Mailpit, Kratos' mail | http://127.0.0.1:18027 (password recovery codes) |
@@ -96,8 +99,26 @@ Users, password `simmer-dev-password`: `rw@simmer.test` (read-write),
 "Forgot your password?" on the login page mails a code to the auth Mailpit;
 after the code, Kratos asks for a new password on `/settings`.
 
-To connect Claude Code: `claude mcp add --transport http simmer http://mcp.lvh.me:18080/mcp`,
-then sign in when it opens the browser.
+"Create an account" registers a new address. Kratos mails a verification code to the
+auth Mailpit, and the account can't sign in until the code is entered: the access
+lists are email addresses, so an address has to be proven before it counts. A new
+account is on neither list, so the MCP server refuses it (403) until its address is
+added. Do that in `local.env` (copy `local.env.example`; git-ignored), not in
+`dev/simmer-mcp/config.json`, so your address is never committed, then
+`docker compose up -d simmer-mcp`.
+
+To connect Claude Code: both names are HTTPS from Caddy's own local CA, which
+Claude Code has to trust. It refuses to send an OAuth token request over plain
+HTTP to anything but `localhost`, so this is not optional. Start Claude Code with
+
+```sh
+NODE_EXTRA_CA_CERTS=$PWD/dev/caddy-data/root.crt claude
+```
+
+(the file exists once the stack is up), add the server with
+`claude mcp add --transport http simmer https://mcp.lvh.me:18080/mcp`, and sign in
+when it opens the browser. A browser warns about the certificate until you import
+the same `root.crt`; `curl` needs `--cacert dev/caddy-data/root.crt`.
 
 The demo Simmer sends mail from `app.example` down the chain `[warming, overflow]`,
 and each delivered message carries `X-Simmer-Route`. So a change made through the
@@ -110,6 +131,19 @@ shows up in Jaeger as a `simmer.config.reload` span carrying the new
 - a config patch with a reload, then `restore-previous`;
 - an invalid patch;
 - a literal secret.
+
+## Images
+
+| | |
+|---|---|
+| Docker Hub | `hikarisystems/simmer-mcp:<version>`, `:latest` (releases) |
+| GHCR | `ghcr.io/hikari-systems/simmer-mcp:<version>` (releases); `:<sha>`, `:<branch>`, `:latest` from `main` (every push) |
+
+linux/amd64 and linux/arm64. `DOCKERHUB.md` is the Docker Hub overview, synced on every
+push to `main`. To release: bump `version` in `Cargo.toml` and the "Current version"
+line here and in `DOCKERHUB.md`, merge to `main`, then push an annotated tag
+`git tag -a vX.Y.Z -m "…"`; `release.yml` checks the three agree, waits for
+`build.yml`'s image of that commit and promotes it.
 
 ## Development
 

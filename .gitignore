@@ -1,1 +1,3 @@
 /target
+/dev/caddy-data
+/local.env

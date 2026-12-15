@@ -7,8 +7,8 @@
 # that feeds Jaeger. The MCP server is behind Caddy with a real OIDC login
 # (Kratos email + password, Hydra, hs-login-controller).
 #
-#   MCP server         http://mcp.lvh.me:18080/mcp
-#   login page         http://auth.lvh.me:18080/
+#   MCP server         https://mcp.lvh.me:18080/mcp
+#   login page         https://auth.lvh.me:18080/
 #   Mailpit warming    http://127.0.0.1:18025
 #   Mailpit overflow   http://127.0.0.1:18026
 #   Mailpit auth       http://127.0.0.1:18027 (Kratos' mail)
@@ -110,21 +110,42 @@ services:
   # ─── The MCP server ─────────────────────────────────────────────────────
   simmer-mcp:
     build: .
+    # Your own overrides, e.g. your address on the access lists: copy
+    # local.env.example to local.env (git-ignored). Optional.
+    env_file:
+      - path: ./local.env
+        required: false
     environment:
       simmer__token: ${SIMMER_MCP_TOKEN:-dev-simmer-mcp-token}
+      # Trust Caddy's local CA, for the two public names (HTTPS).
+      SSL_CERT_FILE: /caddy-data/root.crt
     volumes:
-      - ./dev/simmer-mcp/config.json:/sandbox/config.json:ro
+      # A directory, not the file (see caddy).
+      - ./dev/simmer-mcp:/sandbox:ro
+      - ./dev/caddy-data:/caddy-data:ro
     depends_on:
       simmer: { condition: service_started }
       hydra: { condition: service_started }
+      caddy-ca: { condition: service_completed_successfully }
 
   # ─── Identity: Kratos (email + password), Hydra, hs-login-controller ────
   caddy:
     image: caddy:2.10-alpine
+    # As the host user, so the CA it writes into dev/caddy-data is readable on
+    # the host (NODE_EXTRA_CA_CERTS, the e2e tests).
+    user: "${CADDY_UID:-1000}:${CADDY_GID:-1000}"
+    environment:
+      XDG_CONFIG_HOME: /tmp/caddy-config
     volumes:
       # A directory, not the file: Docker Desktop loses a single-file bind mount
       # once an editor replaces the file.
       - ./dev/caddy:/etc/caddy:ro
+      # Caddy's data: the local CA every client of the two names must trust.
+      - ./dev/caddy-data:/data
+    healthcheck:
+      test: ["CMD", "test", "-f", "/data/caddy/pki/authorities/local/root.crt"]
+      interval: 1s
+      retries: 30
     ports:
       - "127.0.0.1:18080:18080"
     networks:
@@ -132,6 +153,16 @@ services:
         # So containers reach the public names too (simmer-mcp's metadata,
         # Kratos return URLs): inside the network both resolve to Caddy.
         aliases: [auth.lvh.me, mcp.lvh.me]
+
+  # Caddy writes its CA certificate 0600; this publishes a readable copy at
+  # dev/caddy-data/root.crt, the one file the host and the containers trust.
+  caddy-ca:
+    image: alpine:3
+    user: "${CADDY_UID:-1000}:${CADDY_GID:-1000}"
+    command: ["sh", "-ec", "cp /data/caddy/pki/authorities/local/root.crt /data/root.crt; chmod 644 /data/root.crt"]
+    volumes: [./dev/caddy-data:/data]
+    depends_on:
+      caddy: { condition: service_healthy }
 
   kratos-db:
     image: postgres:16-alpine
@@ -174,14 +205,16 @@ services:
     command: ["migrate", "sql", "up", "-e", "--yes", "-c", "/etc/config/hydra/hydra.yml"]
     environment:
       DSN: postgres://hydra:hydra@hydra-db:5432/hydra?sslmode=disable
-    volumes: [./dev/hydra/hydra.yml:/etc/config/hydra/hydra.yml:ro]
+    # A directory, not the file (see caddy).
+    volumes: [./dev/hydra:/etc/config/hydra:ro]
     depends_on:
       hydra-db: { condition: service_healthy }
 
   hydra:
     image: oryd/hydra:v26.2.0
     command: ["serve", "all", "-c", "/etc/config/hydra/hydra.yml", "--dev"]
-    volumes: [./dev/hydra/hydra.yml:/etc/config/hydra/hydra.yml:ro]
+    # A directory, not the file (see caddy).
+    volumes: [./dev/hydra:/etc/config/hydra:ro]
     depends_on:
       hydra-migrate: { condition: service_completed_successfully }
 
@@ -197,6 +230,9 @@ services:
       # directory: a directory, for the same reason as Caddy's.
       - ./dev/login-controller:/app/dev:ro
     working_dir: /app/dev
+    # Its DCR proxy forwards to Hydra inside the network (oauth2.authorizationServer
+    # in its config), not to the public HTTPS name: its reqwest trusts only the
+    # compiled-in roots, never Caddy's CA.
     depends_on: [hydra, kratos]
 
   # Dev identities and the e2e OAuth client (dev/seed/seed.sh). Re-runnable.

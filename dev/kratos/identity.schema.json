@@ -1,7 +1,7 @@
 {
   "$id": "https://hikari-systems.com/schemas/identity.json",
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Hikari Systems user (dev)",
+  "title": "Hikari Systems user (dev): email and name; no picture traits, so the registration form asks for nothing else",
   "type": "object",
   "properties": {
     "traits": {
@@ -14,30 +14,36 @@
           "minLength": 3,
           "ory.sh/kratos": {
             "credentials": {
-              "password": { "identifier": true },
-              "webauthn": { "identifier": true },
-              "passkey": { "display_name": true },
-              "totp": { "account_name": true }
+              "password": {
+                "identifier": true
+              },
+              "webauthn": {
+                "identifier": true
+              },
+              "passkey": {
+                "display_name": true
+              },
+              "totp": {
+                "account_name": true
+              }
             },
-            "verification": { "via": "email" },
-            "recovery": { "via": "email" }
+            "verification": {
+              "via": "email"
+            },
+            "recovery": {
+              "via": "email"
+            }
           }
         },
         "name": {
           "type": "string",
-          "title": "Name"
-        },
-        "picture": {
-          "type": "string",
-          "title": "Profile picture URL"
-        },
-        "pictureId": {
-          "type": "string",
-          "format": "uuid",
-          "title": "Profile picture (image-service ID)"
+          "title": "Name",
+          "minLength": 1
         }
       },
-      "required": ["email"],
+      "required": [
+        "email"
+      ],
       "additionalProperties": false
     }
   }

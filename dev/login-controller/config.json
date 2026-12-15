@@ -3,20 +3,20 @@
   "log": { "level": "info" },
   "hydra": { "adminUrl": "http://hydra:4445" },
   "kratos": { "publicUrl": "http://kratos:4433", "adminUrl": "http://kratos:4434" },
-  "accountsHost": "http://auth.lvh.me:18080",
-  "authHost": "http://auth.lvh.me:18080",
+  "accountsHost": "https://auth.lvh.me:18080",
+  "authHost": "https://auth.lvh.me:18080",
   "claimsNamespace": "https://hikari-systems.com/",
   "image-service": { "url": "http://image-service.invalid:3000", "apiKey": "" },
   "webhookApiKey": "dev-webhook-key",
   "mcp": {
     "auth": {
-      "allowedAudiences": "http://mcp.lvh.me:18080/mcp",
+      "allowedAudiences": "https://mcp.lvh.me:18080/mcp",
       "skipConsent": false,
       "consentAudiences": "",
-      "trustedClientIds": ""
+      "trustedClientIds": "simmer-mcp-e2e"
     }
   },
-  "oauth2": { "authorizationServer": "http://auth.lvh.me:18080" },
+  "oauth2": { "authorizationServer": "http://hydra:4444" },
   "otel": {
     "enabled": "true",
     "apiKeyRequired": "false",
