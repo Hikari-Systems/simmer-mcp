@@ -26,6 +26,7 @@ const MCP: &str = "http://mcp.lvh.me:18080/mcp";
 const WARMING: &str = "http://127.0.0.1:18025";
 const OVERFLOW: &str = "http://127.0.0.1:18026";
 const JAEGER: &str = "http://127.0.0.1:26686";
+const AUTH_MAIL: &str = "http://127.0.0.1:18027";
 const SMTP: &str = "127.0.0.1:12525";
 const CLIENT_ID: &str = "simmer-mcp-e2e";
 const CLIENT_SECRET: &str = "e2e-client-secret";
@@ -743,6 +744,187 @@ async fn a_literal_secret_is_refused_before_anything_is_written() {
         "the refusal echoed the secret: {refused}"
     );
     assert_eq!(file_sha(&mut m).await, sha);
+}
+
+// ─── Password recovery, by a code from mailpit-auth ─────────────────────
+
+/// A Kratos browser flow's form action and CSRF token.
+fn form_of(flow: &Value) -> (String, String) {
+    let action = flow["ui"]["action"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no flow: {flow}"));
+    let csrf = flow["ui"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["attributes"]["name"] == "csrf_token")
+        .and_then(|n| n["attributes"]["value"].as_str())
+        .unwrap();
+    (action.to_string(), csrf.to_string())
+}
+
+async fn post_form(b: &Client, action: &str, body: Value) -> (StatusCode, Value) {
+    let r = b
+        .post(action)
+        .header(header::ACCEPT, "application/json")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    (status, r.json().await.unwrap_or(Value::Null))
+}
+
+/// Signs in with Kratos alone (no OAuth): did `password` work?
+async fn kratos_password_ok(email: &str, password: &str) -> bool {
+    let b = browser();
+    let flow: Value = b
+        .get(format!("{AUTH}/api/auth/self-service/login/browser"))
+        .header(header::ACCEPT, "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (action, csrf) = form_of(&flow);
+    let (status, _) = post_form(
+        &b,
+        &action,
+        json!({ "method": "password", "identifier": email, "password": password, "csrf_token": csrf }),
+    )
+    .await;
+    status == StatusCode::OK
+}
+
+/// The newest recovery code mailed to `to`, waiting for Kratos' courier.
+async fn recovery_code(to: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let list: Value = reqwest::get(format!("{AUTH_MAIL}/api/v1/messages?limit=20"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id = list["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|m| {
+                let mine = m["To"].as_array()?.iter().any(|a| a["Address"] == to);
+                mine.then(|| m["ID"].as_str().unwrap().to_string())
+            });
+        if let Some(id) = id {
+            let msg: Value = reqwest::get(format!("{AUTH_MAIL}/api/v1/message/{id}"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let text = msg["Text"].as_str().unwrap_or_default();
+            let code = text
+                .split(|c: char| !c.is_ascii_digit())
+                .find(|w| w.len() == 6)
+                .unwrap_or_else(|| panic!("no 6-digit code in: {text}"));
+            return code.to_string();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no recovery mail for {to} in mailpit-auth"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_forgotten_password_is_reset_with_a_code_mailed_to_mailpit() {
+    const WHO: &str = "recover@simmer.test";
+    let fresh = format!(
+        "recovered-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    Client::new()
+        .delete(format!("{AUTH_MAIL}/api/v1/messages"))
+        .send()
+        .await
+        .unwrap();
+
+    // 1. Ask for a code.
+    let b = browser();
+    let flow: Value = b
+        .get(format!("{AUTH}/api/auth/self-service/recovery/browser"))
+        .header(header::ACCEPT, "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (action, csrf) = form_of(&flow);
+    let (status, sent) = post_form(
+        &b,
+        &action,
+        json!({ "method": "code", "email": WHO, "csrf_token": csrf }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["state"], "sent_email", "{sent}");
+
+    // 2. The code arrives in mailpit-auth; send it back.
+    let code = recovery_code(WHO).await;
+    let (action, csrf) = form_of(&sent);
+    let (_, done) = post_form(
+        &b,
+        &action,
+        json!({ "method": "code", "code": code, "csrf_token": csrf }),
+    )
+    .await;
+    let settings_url = done["redirect_browser_to"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{done}"));
+    assert!(
+        settings_url.starts_with(&format!("{AUTH}/settings?flow=")),
+        "{settings_url}"
+    );
+
+    // 3. The recovered session sets a new password on the settings flow.
+    let flow_id = query_param(settings_url, "flow").unwrap();
+    let settings: Value = b
+        .get(format!("{AUTH}/api/auth/self-service/settings/flows"))
+        .query(&[("id", &flow_id)])
+        .header(header::ACCEPT, "application/json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (action, csrf) = form_of(&settings);
+    let (status, saved) = post_form(
+        &b,
+        &action,
+        json!({ "method": "password", "password": fresh, "csrf_token": csrf }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["state"], "success", "{saved}");
+
+    // 4. The new password signs in.
+    assert!(
+        kratos_password_ok(WHO, &fresh).await,
+        "the new password does not sign in"
+    );
+
+    // The page that renders these flows is served on both paths.
+    for path in ["/recovery", "/settings"] {
+        let r = reqwest::get(format!("{AUTH}{path}")).await.unwrap();
+        assert!(r.text().await.unwrap().contains("kratosFlow"), "{path}");
+    }
 }
 
 // ─── Jaeger ──────────────────────────────────────────────────────────────

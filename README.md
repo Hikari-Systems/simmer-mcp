@@ -85,13 +85,16 @@ cargo test --test stack -- --ignored --test-threads=1
 | Login page | http://auth.lvh.me:18080/ |
 | Mailpit, warming route | http://127.0.0.1:18025 |
 | Mailpit, overflow route | http://127.0.0.1:18026 |
-| Mailpit, Kratos' mail | http://127.0.0.1:18027 (idle while recovery and verification are off) |
+| Mailpit, Kratos' mail | http://127.0.0.1:18027 (password recovery codes) |
 | Jaeger | http://127.0.0.1:26686 |
 | Simmer SMTP | 127.0.0.1:12525 (no AUTH; `MAIL FROM` at `app.example` ramps) |
 | Simmer admin | http://127.0.0.1:18088 (bearer `dev-simmer-mcp-token`) |
 
 Users, password `simmer-dev-password`: `rw@simmer.test` (read-write),
-`ro@simmer.test` (read-only), `outsider@simmer.test` (neither).
+`ro@simmer.test` (read-only), `outsider@simmer.test` (neither), and
+`recover@simmer.test`, whose password the e2e suite resets on every run.
+"Forgot your password?" on the login page mails a code to the auth Mailpit;
+after the code, Kratos asks for a new password on `/settings`.
 
 To connect Claude Code: `claude mcp add --transport http simmer http://mcp.lvh.me:18080/mcp`,
 then sign in when it opens the browser.

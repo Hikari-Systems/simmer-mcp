@@ -17,7 +17,7 @@ http://auth.lvh.me:18080 {
 	handle /api/* {
 		reverse_proxy hs-login-controller:3000
 	}
-	@page path / /login /oauth/login /oauth/consent /oauth/logout /error
+	@page path / /login /recovery /settings /oauth/login /oauth/consent /oauth/logout /error
 	handle @page {
 		reverse_proxy simmer-mcp:3000
 	}

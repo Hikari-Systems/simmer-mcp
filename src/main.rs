@@ -111,6 +111,8 @@ async fn main() -> Result<()> {
     for path in [
         "/",
         "/login",
+        "/recovery",
+        "/settings",
         "/oauth/login",
         "/oauth/consent",
         "/oauth/logout",

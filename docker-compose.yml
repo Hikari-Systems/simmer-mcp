@@ -122,7 +122,9 @@ services:
   caddy:
     image: caddy:2.10-alpine
     volumes:
-      - ./dev/Caddyfile:/etc/caddy/Caddyfile:ro
+      # A directory, not the file: Docker Desktop loses a single-file bind mount
+      # once an editor replaces the file.
+      - ./dev/caddy:/etc/caddy:ro
     ports:
       - "127.0.0.1:18080:18080"
     networks:
@@ -151,7 +153,8 @@ services:
 
   kratos:
     image: oryd/kratos:v26.2.0
-    command: ["serve", "-c", "/etc/config/kratos/kratos.yml", "--dev"]
+    # --watch-courier: without it Kratos queues mail (recovery codes) and never sends it.
+    command: ["serve", "-c", "/etc/config/kratos/kratos.yml", "--dev", "--watch-courier"]
     volumes: [./dev/kratos:/etc/config/kratos:ro]
     depends_on:
       kratos-migrate: { condition: service_completed_successfully }
@@ -189,7 +192,11 @@ services:
       context: ${LOGIN_CONTROLLER_SRC:-../hs-login-controller}
       target: runtime
     volumes:
-      - ./dev/login-controller/config.json:/app/config.json:ro
+      # The controller reads config.json from its working directory (no
+      # /sandbox overlay), so the dev directory is mounted and made the working
+      # directory: a directory, for the same reason as Caddy's.
+      - ./dev/login-controller:/app/dev:ro
+    working_dir: /app/dev
     depends_on: [hydra, kratos]
 
   # Dev identities and the e2e OAuth client (dev/seed/seed.sh). Re-runnable.

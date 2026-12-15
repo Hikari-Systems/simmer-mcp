@@ -21,8 +21,9 @@
 <body>
 <main id="app"><p class="muted">Loading…</p></main>
 <script>
-// The login, consent and logout page for simmer-mcp's identity stack:
-// Kratos (email + password), Hydra (OAuth2), hs-login-controller (/api).
+// The login, recovery, settings, consent and logout page for simmer-mcp's
+// identity stack: Kratos (email + password; recovery by emailed code), Hydra
+// (OAuth2), hs-login-controller (/api).
 // Everything here is same-origin on the auth host; this page holds no state.
 "use strict";
 const app = document.getElementById("app");
@@ -75,11 +76,61 @@ async function loginForm(flowId) {
     el("input", { id: "password", name: "password", type: "password", autocomplete: "current-password", required: "" }),
     el("button", { type: "submit", text: "Sign in" }),
   );
+  // Recovery keeps the flow's return_to, so after the new password is set the
+  // OAuth login this flow belongs to can carry on.
+  const back = r.body.return_to ? "?return_to=" + encodeURIComponent(r.body.return_to) : "";
+  const forgot = el("p", { class: "muted" },
+    el("a", { href: "/api/auth/self-service/recovery/browser" + back, text: "Forgot your password?" }));
   const nodes = [el("h1", { text: "Sign in to Simmer" })];
   for (const m of messages) nodes.push(el("p", { class: "msg", text: m.text }));
-  nodes.push(form);
+  nodes.push(form, forgot);
   show(...nodes);
   document.getElementById("identifier").focus();
+}
+
+// Any other Kratos flow (recovery, settings), drawn from its own ui.nodes: a
+// flow changes shape as it goes (email, then code; then the new password), so
+// the page shows whatever the flow says. Only the groups this stack uses.
+async function kratosFlow(kind, flowId, title) {
+  const r = await call("/api/auth/self-service/" + kind + "/flows?id=" + encodeURIComponent(flowId));
+  if (r.status !== 200) { location.replace("/api/auth/self-service/" + kind + "/browser"); return; }
+  const ui = r.body.ui;
+  const groups = ["default", "code", "password"];
+  const form = el("form", { method: ui.method || "POST", action: ui.action });
+  let first = null;
+  for (const n of ui.nodes || []) {
+    const a = n.attributes || {};
+    if (n.type !== "input" || !groups.includes(n.group)) continue;
+    const label = (n.meta && n.meta.label && n.meta.label.text) || a.name;
+    if (a.type === "hidden") {
+      form.append(el("input", { type: "hidden", name: a.name, value: a.value ?? "" }));
+    } else if (a.type === "submit" || a.type === "button") {
+      // The primary action submits; "resend code" (name=email) is secondary.
+      const b = el("button", { type: "submit", name: a.name, value: a.value ?? "", text: label });
+      if (a.name === "email") { b.className = "secondary"; b.formNoValidate = true; }
+      form.append(b);
+    } else {
+      const id = "f-" + a.name;
+      const input = el("input", { id, name: a.name, type: a.type || "text" });
+      if (a.value != null && a.type !== "password") input.value = a.value;
+      if (a.required) input.required = true;
+      if (a.autocomplete) input.autocomplete = a.autocomplete;
+      if (a.type === "password") input.autocomplete = "new-password";
+      form.append(el("label", { for: id, text: label }), input);
+      for (const m of n.messages || []) form.append(el("p", { class: "msg", text: m.text }));
+      first = first || input;
+    }
+  }
+  const nodes = [el("h1", { text: title })];
+  for (const m of ui.messages || []) {
+    nodes.push(el("p", { class: m.type === "error" ? "msg" : "muted", text: m.text }));
+  }
+  nodes.push(form);
+  if (r.body.state === "success" && kind === "settings") {
+    nodes.push(el("p", {}, el("a", { href: r.body.return_to || "/", text: "Continue" })));
+  }
+  show(...nodes);
+  if (first) first.focus();
 }
 
 async function consent(challenge) {
@@ -152,6 +203,12 @@ async function home() {
       if (q.get("flow")) await loginForm(q.get("flow"));
       else if (q.get("login_challenge")) await loginChallenge(q.get("login_challenge"));
       else location.replace("/api/auth/self-service/login/browser");
+    } else if (p === "/recovery") {
+      if (q.get("flow")) await kratosFlow("recovery", q.get("flow"), "Reset your password");
+      else location.replace("/api/auth/self-service/recovery/browser");
+    } else if (p === "/settings") {
+      if (q.get("flow")) await kratosFlow("settings", q.get("flow"), "Choose a new password");
+      else location.replace("/api/auth/self-service/settings/browser");
     } else if (p === "/oauth/consent") await consent(q.get("consent_challenge") || "");
     else if (p === "/oauth/logout") await logout(q.get("logout_challenge") || "");
     else if (p === "/error") await error();

@@ -1,6 +1,6 @@
-# Kratos for simmer-mcp's dev stack: email and password only. No registration,
-# no recovery, no verification, no social login: identities are created by the
-# kratos-seed service through the admin API. Adapted from hs-login-controller's
+# Kratos for simmer-mcp's dev stack: email and password, and password recovery
+# by a code sent to mailpit-auth. No registration, no verification, no social
+# login: identities are created by the seed service through the admin API. Adapted from hs-login-controller's
 # dev/kratos/kratos.yml.
 version: v26.2.0
 
@@ -20,8 +20,15 @@ selfservice:
   methods:
     password:
       enabled: true
+      config:
+        # Dev only: no outbound call to the Have I Been Pwned API.
+        haveibeenpwned_enabled: false
+    # The recovery code only: no passwordless login by code.
     code:
-      enabled: false
+      enabled: true
+      passwordless_enabled: false
+      config:
+        lifespan: 15m
     link:
       enabled: false
     totp:
@@ -44,10 +51,16 @@ selfservice:
     registration:
       enabled: false
       ui_url: http://auth.lvh.me:18080/login
+    # Where a recovered user sets a new password (and a signed-in one can).
     settings:
-      ui_url: http://auth.lvh.me:18080/
+      ui_url: http://auth.lvh.me:18080/settings
+      privileged_session_max_age: 15m
     recovery:
-      enabled: false
+      enabled: true
+      use: code
+      ui_url: http://auth.lvh.me:18080/recovery
+      lifespan: 15m
+      notify_unknown_recipients: false
     verification:
       enabled: false
     logout:
@@ -74,7 +87,7 @@ identity:
     - id: user_v0
       url: file:///etc/config/kratos/identity.schema.json
 
-# Nothing is ever sent (no verification, no recovery); Kratos still wants a URI.
+# Recovery codes go to mailpit-auth.
 courier:
   smtp:
     # mailpit-auth (http://127.0.0.1:18027).

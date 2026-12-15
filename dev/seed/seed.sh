@@ -20,6 +20,8 @@ identity() {
 identity rw@simmer.test "Read-write user"
 identity ro@simmer.test "Read-only user"
 identity outsider@simmer.test "Not on either list"
+# tests/stack.rs resets this one's password through recovery on every run.
+identity recover@simmer.test "Recovery test user"
 
 # A confidential client for the e2e tests and curl: skip_consent, so the
 # controller accepts consent without the page.

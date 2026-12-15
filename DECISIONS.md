@@ -52,6 +52,15 @@ the MCP server, email and password only.
 - **It is served on the auth host**, so the Kratos cookie is same-origin with the
   controller that reads it.
 
+**Password recovery (added 2026-12-15, asked for):** Kratos' `code` method,
+recovery only (`passwordless_enabled: false`), mailed to `mailpit-auth`. A
+recovered user sets the new password on Kratos' settings flow (`/settings`).
+The page draws recovery and settings from each flow's own `ui.nodes`, because
+those flows change shape as they go. Sign-in stays a fixed email-and-password
+form. Kratos needs `serve --watch-courier` to send anything. The dev config
+turns off the Have I Been Pwned check, so a dev password never causes an
+outbound call.
+
 ## M-004 — One Caddy, two names, both on lvh.me
 
 - `auth.lvh.me:18080` serves the issuer, Kratos, the controller and the page.
