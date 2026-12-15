@@ -1,0 +1,90 @@
+# Kratos for simmer-mcp's dev stack: email and password only. No registration,
+# no recovery, no verification, no social login: identities are created by the
+# kratos-seed service through the admin API. Adapted from hs-login-controller's
+# dev/kratos/kratos.yml.
+version: v26.2.0
+
+dsn: postgres://kratos:kratos@kratos-db:5432/kratos?sslmode=disable&max_conns=10&max_idle_conns=2
+
+serve:
+  public:
+    base_url: http://auth.lvh.me:18080/api/auth/
+  admin:
+    base_url: http://kratos:4434/
+
+selfservice:
+  default_browser_return_url: http://auth.lvh.me:18080/
+  allowed_return_urls:
+    - http://auth.lvh.me:18080
+
+  methods:
+    password:
+      enabled: true
+    code:
+      enabled: false
+    link:
+      enabled: false
+    totp:
+      enabled: false
+    passkey:
+      enabled: false
+    webauthn:
+      enabled: false
+    oidc:
+      enabled: false
+    profile:
+      enabled: false
+
+  flows:
+    error:
+      ui_url: http://auth.lvh.me:18080/error
+    login:
+      ui_url: http://auth.lvh.me:18080/login
+      lifespan: 10m
+    registration:
+      enabled: false
+      ui_url: http://auth.lvh.me:18080/login
+    settings:
+      ui_url: http://auth.lvh.me:18080/
+    recovery:
+      enabled: false
+    verification:
+      enabled: false
+    logout:
+      after:
+        default_browser_return_url: http://auth.lvh.me:18080/
+
+secrets:
+  cookie:
+    - dev-only-cookie-secret-0123456789abcdef
+  cipher:
+    - dev-only-cipher-secret-012345678
+
+ciphers:
+  algorithm: xchacha20-poly1305
+
+hashers:
+  algorithm: bcrypt
+  bcrypt:
+    cost: 8
+
+identity:
+  default_schema_id: user_v0
+  schemas:
+    - id: user_v0
+      url: file:///etc/config/kratos/identity.schema.json
+
+# Nothing is ever sent (no verification, no recovery); Kratos still wants a URI.
+courier:
+  smtp:
+    connection_uri: smtp://unused.invalid:25/?disable_starttls=true
+
+session:
+  cookie:
+    path: /
+    same_site: Lax
+
+log:
+  level: info
+  format: json
+  leak_sensitive_values: false

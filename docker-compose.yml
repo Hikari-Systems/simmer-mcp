@@ -1,0 +1,197 @@
+# simmer-mcp's development and observation stack.
+#
+#   docker compose up -d --build
+#
+# Simmer (built from ../simmer) relays to two Mailpits — warming and overflow —
+# and exports OTLP, as do simmer-mcp and the login controller, to a collector
+# that feeds Jaeger. The MCP server is behind Caddy with a real OIDC login
+# (Kratos email + password, Hydra, hs-login-controller).
+#
+#   MCP server         http://mcp.lvh.me:18080/mcp
+#   login page         http://auth.lvh.me:18080/
+#   Mailpit warming    http://127.0.0.1:18025
+#   Mailpit overflow   http://127.0.0.1:18026
+#   Jaeger             http://127.0.0.1:26686
+#   Simmer SMTP        127.0.0.1:12525 (no AUTH; MAIL FROM ...@app.example ramps)
+#   Simmer admin       http://127.0.0.1:18088 (bearer ${SIMMER_MCP_TOKEN})
+#
+# Users (password ${DEV_USER_PASSWORD:-simmer-dev-password}):
+#   rw@simmer.test (read-write), ro@simmer.test (read-only),
+#   outsider@simmer.test (on neither list: 403).
+#
+# Dev-only secrets are inline below on purpose. Nothing here is for production.
+name: simmer-mcp-dev
+
+services:
+  # ─── Simmer and what it relays to ───────────────────────────────────────
+  simmer-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: simmer
+      POSTGRES_PASSWORD: simmer
+      POSTGRES_DB: simmer
+    volumes:
+      - simmer-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simmer"]
+      interval: 2s
+      retries: 30
+
+  # Seeds the writable config volume once from dev/simmer/simmer.yaml. Never
+  # overwrites: after the first start the file is whatever the API last wrote.
+  simmer-config-init:
+    image: alpine:3
+    command: ["sh", "-ec", "[ -f /config/simmer.yaml ] || cp /seed/simmer.yaml /config/simmer.yaml; chown -R 1000:1000 /config"]
+    volumes:
+      - ./dev/simmer/simmer.yaml:/seed/simmer.yaml:ro
+      - simmer-config:/config
+
+  simmer:
+    build:
+      context: ${SIMMER_SRC:-../simmer}
+      target: runtime
+    depends_on:
+      simmer-db: { condition: service_healthy }
+      simmer-config-init: { condition: service_completed_successfully }
+      otel-collector: { condition: service_started }
+    environment:
+      SIMMER_CONFIG: /app/config/simmer.yaml
+      DATABASE_URL: postgres://simmer:simmer@simmer-db:5432/simmer
+      SIMMER_MCP_TOKEN: ${SIMMER_MCP_TOKEN:-dev-simmer-mcp-token}
+      SIMMER_WARMUP_STARTED: ${SIMMER_WARMUP_STARTED:-2026-12-01T00:00:00Z}
+    volumes:
+      - simmer-config:/app/config
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:12525:2525"
+      - "127.0.0.1:18088:8080"
+
+  mailpit-warming:
+    image: axllent/mailpit:v1.31.1
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:18025:8025"
+
+  mailpit-overflow:
+    image: axllent/mailpit:v1.31.1
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:18026:8025"
+
+  # ─── Observability ──────────────────────────────────────────────────────
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.165.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./dev/otel/collector.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - jaeger
+
+  jaeger:
+    image: jaegertracing/jaeger:2.12.0
+    ports:
+      - "127.0.0.1:26686:16686"
+
+  # ─── The MCP server ─────────────────────────────────────────────────────
+  simmer-mcp:
+    build: .
+    environment:
+      simmer__token: ${SIMMER_MCP_TOKEN:-dev-simmer-mcp-token}
+    volumes:
+      - ./dev/simmer-mcp/config.json:/sandbox/config.json:ro
+    depends_on:
+      simmer: { condition: service_started }
+      hydra: { condition: service_started }
+
+  # ─── Identity: Kratos (email + password), Hydra, hs-login-controller ────
+  caddy:
+    image: caddy:2.10-alpine
+    volumes:
+      - ./dev/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:18080:18080"
+    networks:
+      default:
+        # So containers reach the public names too (simmer-mcp's metadata,
+        # Kratos return URLs): inside the network both resolve to Caddy.
+        aliases: [auth.lvh.me, mcp.lvh.me]
+
+  kratos-db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: kratos, POSTGRES_PASSWORD: kratos, POSTGRES_DB: kratos }
+    volumes: [kratos-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kratos"]
+      interval: 2s
+      retries: 30
+
+  kratos-migrate:
+    image: oryd/kratos:v26.2.0
+    command: ["migrate", "sql", "-e", "--yes", "-c", "/etc/config/kratos/kratos.yml"]
+    environment:
+      DSN: postgres://kratos:kratos@kratos-db:5432/kratos?sslmode=disable
+    volumes: [./dev/kratos:/etc/config/kratos:ro]
+    depends_on:
+      kratos-db: { condition: service_healthy }
+
+  kratos:
+    image: oryd/kratos:v26.2.0
+    command: ["serve", "-c", "/etc/config/kratos/kratos.yml", "--dev"]
+    volumes: [./dev/kratos:/etc/config/kratos:ro]
+    depends_on:
+      kratos-migrate: { condition: service_completed_successfully }
+
+  hydra-db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: hydra, POSTGRES_PASSWORD: hydra, POSTGRES_DB: hydra }
+    volumes: [hydra-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hydra"]
+      interval: 2s
+      retries: 30
+
+  hydra-migrate:
+    image: oryd/hydra:v26.2.0
+    command: ["migrate", "sql", "up", "-e", "--yes", "-c", "/etc/config/hydra/hydra.yml"]
+    environment:
+      DSN: postgres://hydra:hydra@hydra-db:5432/hydra?sslmode=disable
+    volumes: [./dev/hydra/hydra.yml:/etc/config/hydra/hydra.yml:ro]
+    depends_on:
+      hydra-db: { condition: service_healthy }
+
+  hydra:
+    image: oryd/hydra:v26.2.0
+    command: ["serve", "all", "-c", "/etc/config/hydra/hydra.yml", "--dev"]
+    volumes: [./dev/hydra/hydra.yml:/etc/config/hydra/hydra.yml:ro]
+    depends_on:
+      hydra-migrate: { condition: service_completed_successfully }
+
+  hs-login-controller:
+    image: ghcr.io/hikari-systems/hs-login-controller:develop
+    volumes:
+      - ./dev/login-controller/config.json:/app/config.json:ro
+    depends_on: [hydra, kratos]
+
+  # Dev identities and the e2e OAuth client (dev/seed/seed.sh). Re-runnable.
+  seed:
+    image: curlimages/curl:8.17.0
+    entrypoint: ["sh", "/seed/seed.sh"]
+    environment:
+      DEV_USER_PASSWORD: ${DEV_USER_PASSWORD:-simmer-dev-password}
+    volumes: [./dev/seed:/seed:ro]
+    depends_on:
+      kratos: { condition: service_started }
+      hydra: { condition: service_started }
+    restart: on-failure
+
+volumes:
+  simmer-db:
+  simmer-config:
+  kratos-db:
+  hydra-db:

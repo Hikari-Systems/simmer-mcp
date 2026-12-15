@@ -1,0 +1,31 @@
+# One port, two names (both resolve to 127.0.0.1 through lvh.me, and to this
+# container inside the compose network through its aliases):
+#
+#   auth.lvh.me:18080  the identity stack: Hydra (the issuer), Kratos under
+#                      /api/auth, hs-login-controller under /api, and the login
+#                      page, which simmer-mcp serves
+#   mcp.lvh.me:18080   simmer-mcp: /mcp and its OAuth metadata
+{
+	auto_https off
+	admin off
+}
+
+http://auth.lvh.me:18080 {
+	handle_path /api/auth/* {
+		reverse_proxy kratos:4433
+	}
+	handle /api/* {
+		reverse_proxy hs-login-controller:3000
+	}
+	@page path / /login /oauth/login /oauth/consent /oauth/logout /error
+	handle @page {
+		reverse_proxy simmer-mcp:3000
+	}
+	handle {
+		reverse_proxy hydra:4444
+	}
+}
+
+http://mcp.lvh.me:18080 {
+	reverse_proxy simmer-mcp:3000
+}

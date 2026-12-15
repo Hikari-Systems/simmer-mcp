@@ -1,0 +1,82 @@
+# Hydra for simmer-mcp's dev stack. Adapted from hs-login-controller's
+# dev/hydra/hydra.yml with the auth host moved to auth.lvh.me:18080, behind Caddy.
+dsn: postgres://hydra:hydra@hydra-db:5432/hydra?sslmode=disable&max_conns=10&max_idle_conns=2
+
+serve:
+  cookies:
+    same_site_mode: Lax
+  public:
+    cors:
+      enabled: true
+      allowed_origins: ["*"]
+      allowed_methods: [POST, GET, PUT, DELETE]
+      allowed_headers: [Authorization, Content-Type]
+  admin:
+    cors:
+      enabled: false
+
+urls:
+  self:
+    issuer: http://auth.lvh.me:18080/
+    public: http://auth.lvh.me:18080/
+  login: http://auth.lvh.me:18080/login
+  consent: http://auth.lvh.me:18080/oauth/consent
+  logout: http://auth.lvh.me:18080/oauth/logout
+  error: http://auth.lvh.me:18080/error
+  post_logout_redirect: http://auth.lvh.me:18080/
+
+secrets:
+  system:
+    - dev-only-hydra-system-secret-0123456789
+
+strategies:
+  access_token: jwt
+  jwt:
+    scope_claim: list
+  scope: exact
+
+ttl:
+  login_consent_request: 30m
+  access_token: 1h
+  refresh_token: 720h
+  id_token: 1h
+  auth_code: 10m
+
+oauth2:
+  expose_internal_errors: true
+  allowed_top_level_claims:
+    - aud
+    - https://hikari-systems.com/email
+    - https://hikari-systems.com/name
+    - https://hikari-systems.com/pictureId
+    - https://hikari-systems.com/terms
+  pkce:
+    enforced_for_public_clients: true
+
+oidc:
+  subject_identifiers:
+    supported_types: [public]
+  dynamic_client_registration:
+    enabled: true
+    default_scope:
+      - openid
+      - offline_access
+      - email
+      - profile
+      - mcp:read
+      - mcp:write
+
+webfinger:
+  oidc_discovery:
+    supported_scope:
+      - openid
+      - offline_access
+      - email
+      - profile
+      - mcp:read
+      - mcp:write
+    client_registration_url: http://auth.lvh.me:18080/api/dcr/register
+
+log:
+  level: info
+  format: json

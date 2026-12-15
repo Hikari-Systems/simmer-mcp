@@ -1,0 +1,5 @@
+# Outbound HTTP goes through hs-utils' traced send, so every call to Simmer is a
+# client span with a traceparent.
+disallowed-methods = [
+  { path = "reqwest::RequestBuilder::send", reason = "use hs_utils::http_client::SendTraced::send_traced" },
+]

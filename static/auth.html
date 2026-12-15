@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simmer · sign in</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
+  main { width: min(24rem, 92vw); padding: 2rem; border: 1px solid color-mix(in srgb, CanvasText 15%, transparent); border-radius: 12px; }
+  h1 { font-size: 1.25rem; margin: 0 0 1rem; }
+  label { display: block; margin: .75rem 0 .25rem; font-size: .9rem; }
+  input[type=email], input[type=password] { width: 100%; box-sizing: border-box; padding: .55rem .6rem; font: inherit; border-radius: 6px; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); }
+  button { margin-top: 1rem; padding: .55rem 1rem; font: inherit; border-radius: 6px; border: 0; cursor: pointer; background: #2563eb; color: white; }
+  button.secondary { background: transparent; color: inherit; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); margin-left: .5rem; }
+  .msg { margin: .75rem 0; padding: .5rem .6rem; border-radius: 6px; background: color-mix(in srgb, #dc2626 15%, transparent); }
+  .muted { opacity: .7; font-size: .9rem; }
+  ul { padding-left: 1.2rem; }
+</style>
+</head>
+<body>
+<main id="app"><p class="muted">Loading…</p></main>
+<script>
+// The login, consent and logout page for simmer-mcp's identity stack:
+// Kratos (email + password), Hydra (OAuth2), hs-login-controller (/api).
+// Everything here is same-origin on the auth host; this page holds no state.
+"use strict";
+const app = document.getElementById("app");
+const q = new URLSearchParams(location.search);
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "text") e.textContent = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k);
+  return e;
+}
+function show(...nodes) { app.replaceChildren(...nodes); }
+function fail(message) { show(el("h1", { text: "Something went wrong" }), el("p", { class: "msg", text: message })); }
+
+async function call(url, init = {}) {
+  const r = await fetch(url, { credentials: "include", ...init, headers: { Accept: "application/json", ...(init.headers || {}) } });
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = { raw: text }; }
+  return { status: r.status, body };
+}
+
+// Hydra sent us here with a login_challenge. The controller accepts it at once
+// when there is a Kratos session; otherwise we sign in and come back.
+async function loginChallenge(challenge) {
+  const r = await call("/api/oauth/login?challenge=" + encodeURIComponent(challenge));
+  if (r.body.redirect_to) { location.replace(r.body.redirect_to); return; }
+  if (r.body.requireAuth) {
+    location.replace("/api/auth/self-service/login/browser?return_to=" + encodeURIComponent(r.body.returnTo));
+    return;
+  }
+  fail(r.body.error || "the login request could not be read");
+}
+
+// A Kratos login flow: email and password, nothing else.
+async function loginForm(flowId) {
+  const r = await call("/api/auth/self-service/login/flows?id=" + encodeURIComponent(flowId));
+  if (r.status !== 200) { location.replace("/api/auth/self-service/login/browser"); return; }
+  const ui = r.body.ui;
+  const csrf = (ui.nodes || []).find(n => n.attributes && n.attributes.name === "csrf_token");
+  const messages = [...(ui.messages || []), ...(ui.nodes || []).flatMap(n => n.messages || [])];
+  const form = el("form", { method: "POST", action: ui.action });
+  form.append(
+    el("input", { type: "hidden", name: "csrf_token", value: csrf ? csrf.attributes.value : "" }),
+    el("input", { type: "hidden", name: "method", value: "password" }),
+    el("label", { for: "identifier", text: "Email" }),
+    el("input", { id: "identifier", name: "identifier", type: "email", autocomplete: "username", required: "" }),
+    el("label", { for: "password", text: "Password" }),
+    el("input", { id: "password", name: "password", type: "password", autocomplete: "current-password", required: "" }),
+    el("button", { type: "submit", text: "Sign in" }),
+  );
+  const nodes = [el("h1", { text: "Sign in to Simmer" })];
+  for (const m of messages) nodes.push(el("p", { class: "msg", text: m.text }));
+  nodes.push(form);
+  show(...nodes);
+  document.getElementById("identifier").focus();
+}
+
+async function consent(challenge) {
+  const r = await call("/api/oauth/consent?challenge=" + encodeURIComponent(challenge));
+  if (r.body.redirect_to) { location.replace(r.body.redirect_to); return; }
+  if (!r.body.requested_scope) { fail(r.body.error || "the consent request could not be read"); return; }
+  const client = r.body.client || {};
+  const name = client.client_name || client.client_id || "An application";
+  const list = el("ul");
+  for (const s of r.body.requested_scope) {
+    const box = el("input", { type: "checkbox", value: s, checked: "" });
+    list.append(el("li", {}, el("label", {}, box, " " + s)));
+  }
+  const decide = async (action) => {
+    const scopes = [...list.querySelectorAll("input:checked")].map(i => i.value);
+    const d = await call("/api/oauth/consent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ challenge, action, scopes, remember: true, remember_for: 3600 }),
+    });
+    if (d.body.redirect_to) location.replace(d.body.redirect_to); else fail(d.body.error || "consent failed");
+  };
+  const allow = el("button", { type: "button", text: "Allow" });
+  const deny = el("button", { type: "button", class: "secondary", text: "Deny" });
+  allow.onclick = () => decide("allow");
+  deny.onclick = () => decide("deny");
+  show(
+    el("h1", { text: name + " wants access to Simmer" }),
+    el("p", { class: "muted", text: "Signed in as " + ((r.body.identity && r.body.identity.traits && r.body.identity.traits.email) || "you") + ". mcp:write lets it change Simmer's configuration; mcp:read only lets it look." }),
+    list, allow, deny,
+  );
+}
+
+async function logout(challenge) {
+  const r = await call("/api/oauth/logout/accept", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ challenge }),
+  });
+  if (r.body.redirect_to) location.replace(r.body.redirect_to); else fail(r.body.error || "logout failed");
+}
+
+async function error() {
+  if (q.get("id")) {
+    const r = await call("/api/auth/self-service/errors?id=" + encodeURIComponent(q.get("id")));
+    fail((r.body.error && (r.body.error.message || r.body.error.reason)) || "unknown error");
+  } else {
+    fail([q.get("error"), q.get("error_description")].filter(Boolean).join(": ") || "unknown error");
+  }
+}
+
+async function home() {
+  const r = await call("/api/auth/sessions/whoami");
+  if (r.status === 200) {
+    const email = r.body.identity && r.body.identity.traits && r.body.identity.traits.email;
+    const out = el("button", { type: "button", class: "secondary", text: "Sign out" });
+    out.onclick = async () => {
+      const l = await call("/api/auth/self-service/logout/browser");
+      if (l.body.logout_url) location.replace(l.body.logout_url);
+    };
+    show(el("h1", { text: "Simmer" }), el("p", { text: "Signed in as " + (email || "unknown") + "." }),
+      el("p", { class: "muted", text: "Connect your MCP client to this server's /mcp URL; it will send you here to sign in." }), out);
+  } else {
+    show(el("h1", { text: "Simmer" }), el("p", { class: "muted", text: "Connect your MCP client to this server's /mcp URL; it will send you here to sign in." }));
+  }
+}
+
+(async () => {
+  try {
+    const p = location.pathname;
+    if (p === "/login" || p === "/oauth/login") {
+      if (q.get("flow")) await loginForm(q.get("flow"));
+      else if (q.get("login_challenge")) await loginChallenge(q.get("login_challenge"));
+      else location.replace("/api/auth/self-service/login/browser");
+    } else if (p === "/oauth/consent") await consent(q.get("consent_challenge") || "");
+    else if (p === "/oauth/logout") await logout(q.get("logout_challenge") || "");
+    else if (p === "/error") await error();
+    else await home();
+  } catch (e) { fail(String(e)); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+[package]
+name = "simmer-mcp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "MCP server for managing a Simmer SMTP relay: its configuration, reloads and §9 operations"
+
+[lib]
+name = "simmer_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "simmer-mcp"
+path = "src/main.rs"
+
+[dependencies]
+rmcp          = { version = "3.12", features = ["server", "transport-streamable-http-server"] }
+axum          = { version = "0.8", features = ["http1", "tokio"] }
+tokio         = { version = "1", features = ["full"] }
+tokio-util    = "0.7"
+http          = "1"
+serde         = { version = "1", features = ["derive"] }
+serde_json    = "1"
+serde_yaml_ng = "0.10"
+schemars      = "1"
+reqwest       = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+anyhow        = "1"
+thiserror     = "2"
+tracing       = "0.1"
+hs-utils      = { git = "https://github.com/Hikari-Systems/hs-utils-rs", tag = "v0.51.0", default-features = false, features = ["mcp-resource-server", "otel-axum"] }
+
+[dev-dependencies]
+archunit = "0.0.4"
+reqwest  = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level     = "s"
+strip         = true
+codegen-units = 1
+lto           = true

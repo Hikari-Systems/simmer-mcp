@@ -1,0 +1,32 @@
+{
+  "server": {
+    "port": "3000",
+    "host": "0.0.0.0",
+    "allowedHosts": ""
+  },
+  "log": {
+    "level": "info"
+  },
+  "otel": {
+    "enabled": "false",
+    "serviceName": "simmer-mcp",
+    "level": "info"
+  },
+  "simmer": {
+    "url": "http://simmer:8080",
+    "token": "",
+    "requestTimeoutSeconds": "30",
+    "restartTimeoutSeconds": "120"
+  },
+  "oidc": {
+    "issuer": "",
+    "audience": "",
+    "jwksUri": "",
+    "kratosAdminUrl": "",
+    "claimsNamespace": "https://hikari-systems.com/"
+  },
+  "access": {
+    "readWriteEmails": "",
+    "readOnlyEmails": ""
+  }
+}

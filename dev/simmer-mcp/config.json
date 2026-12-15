@@ -1,0 +1,22 @@
+{
+  "log": { "level": "info" },
+  "otel": {
+    "enabled": "true",
+    "apiKeyRequired": "false",
+    "endpoint": "http://otel-collector:4318",
+    "serviceName": "simmer-mcp",
+    "environment": "simmer-mcp-dev",
+    "level": "info"
+  },
+  "simmer": { "url": "http://simmer:8080" },
+  "oidc": {
+    "issuer": "http://auth.lvh.me:18080/",
+    "audience": "http://mcp.lvh.me:18080/mcp",
+    "jwksUri": "http://hydra:4444/.well-known/jwks.json",
+    "kratosAdminUrl": "http://kratos:4434"
+  },
+  "access": {
+    "readWriteEmails": ["rw@simmer.test"],
+    "readOnlyEmails": ["ro@simmer.test"]
+  }
+}
