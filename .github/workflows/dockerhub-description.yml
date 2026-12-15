@@ -1,0 +1,33 @@
+name: Sync Docker Hub description
+
+# DOCKERHUB.md -> the Docker Hub overview, on every push to main and by hand
+# (`gh workflow run dockerhub-description.yml`). simmer's workflow. The Docker
+# Hub repository is created by the first release's push; before that this fails,
+# so re-run it after the first release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: self-hosted-public-amd64
+    timeout-minutes: 5
+    steps:
+      - name: Make repo name
+        run: echo "REPO_NAME=$(echo ${{ github.repository }} | sed -e 's/^Hikari-Systems\///')" >> $GITHUB_ENV
+
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Update Docker Hub overview from DOCKERHUB.md
+        uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: hikarisystems/${{ env.REPO_NAME }}
+          readme-filepath: ./DOCKERHUB.md
+          short-description: "MCP server for managing a Simmer SMTP warm-up relay"

@@ -1,6 +1,7 @@
 [package]
 name = "simmer-mcp"
 version = "0.1.0"
+license = "Apache-2.0"
 edition = "2024"
 publish = false
 description = "MCP server for managing a Simmer SMTP relay: its configuration, reloads and §9 operations"
