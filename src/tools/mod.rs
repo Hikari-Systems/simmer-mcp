@@ -519,13 +519,7 @@ impl SimmerMcp {
         if p.schedule.is_empty() {
             return err_text("schedule must have at least one value");
         }
-        let group = p.group.as_deref().unwrap_or("default");
-        let path = format!(
-            "/ramps/{}/routes/name={}/warmup/schedule/{}",
-            pointer_token(&p.ramp),
-            pointer_token(&p.route),
-            pointer_token(group)
-        );
+        let path = schedule_path(&p.ramp, &p.route, p.group.as_deref());
         let ops = json!([{ "op": "set", "path": path, "value": p.schedule }]);
         let w = Write {
             if_match: Some(&p.expected_sha256),
@@ -1103,5 +1097,42 @@ mod tests {
     fn status_view_drops_the_yaml_into_last_place_and_camel_cases() {
         let v = status_view(json!({"file_sha256": "x", "yaml": "a: 1", "etag": "x"}));
         assert_eq!(v, json!({"fileSha256": "x", "yaml": "a: 1"}));
+    }
+}
+
+/// The JSON Pointer of a warming route's schedule: `schedule/default`, or for a
+/// domain group's override `schedule/overrides/<group>` (Simmer's `Schedule`
+/// has `default`, `overrides` and `share`; a group name directly under
+/// `schedule` is an unknown field and the write is refused).
+fn schedule_path(ramp: &str, route: &str, group: Option<&str>) -> String {
+    let base = format!(
+        "/ramps/{}/routes/name={}/warmup/schedule",
+        pointer_token(ramp),
+        pointer_token(route)
+    );
+    match group {
+        None | Some("default") => format!("{base}/default"),
+        Some(g) => format!("{base}/overrides/{}", pointer_token(g)),
+    }
+}
+
+#[cfg(test)]
+mod schedule_path_tests {
+    use super::schedule_path;
+
+    #[test]
+    fn the_default_schedule_and_a_group_override_have_different_paths() {
+        assert_eq!(
+            schedule_path("main", "warming", None),
+            "/ramps/main/routes/name=warming/warmup/schedule/default"
+        );
+        assert_eq!(
+            schedule_path("main", "warming", Some("default")),
+            "/ramps/main/routes/name=warming/warmup/schedule/default"
+        );
+        assert_eq!(
+            schedule_path("main", "warming", Some("bigmail")),
+            "/ramps/main/routes/name=warming/warmup/schedule/overrides/bigmail"
+        );
     }
 }
