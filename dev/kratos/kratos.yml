@@ -77,7 +77,10 @@ identity:
 # Nothing is ever sent (no verification, no recovery); Kratos still wants a URI.
 courier:
   smtp:
-    connection_uri: smtp://unused.invalid:25/?disable_starttls=true
+    # mailpit-auth (http://127.0.0.1:18027).
+    connection_uri: smtp://mailpit-auth:1025/?disable_starttls=true
+    from_address: no-reply@auth.simmer.test
+    from_name: Simmer dev login
 
 session:
   cookie:

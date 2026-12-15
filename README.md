@@ -85,6 +85,7 @@ cargo test --test stack -- --ignored --test-threads=1
 | Login page | http://auth.lvh.me:18080/ |
 | Mailpit, warming route | http://127.0.0.1:18025 |
 | Mailpit, overflow route | http://127.0.0.1:18026 |
+| Mailpit, Kratos' mail | http://127.0.0.1:18027 (idle while recovery and verification are off) |
 | Jaeger | http://127.0.0.1:26686 |
 | Simmer SMTP | 127.0.0.1:12525 (no AUTH; `MAIL FROM` at `app.example` ramps) |
 | Simmer admin | http://127.0.0.1:18088 (bearer `dev-simmer-mcp-token`) |

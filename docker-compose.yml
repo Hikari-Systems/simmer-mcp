@@ -11,6 +11,7 @@
 #   login page         http://auth.lvh.me:18080/
 #   Mailpit warming    http://127.0.0.1:18025
 #   Mailpit overflow   http://127.0.0.1:18026
+#   Mailpit auth       http://127.0.0.1:18027 (Kratos' mail)
 #   Jaeger             http://127.0.0.1:26686
 #   Simmer SMTP        127.0.0.1:12525 (no AUTH; MAIL FROM ...@app.example ramps)
 #   Simmer admin       http://127.0.0.1:18088 (bearer ${SIMMER_MCP_TOKEN})
@@ -84,6 +85,14 @@ services:
     ports:
       - "127.0.0.1:18026:8025"
 
+  # Kratos' courier: recovery codes, verification and login-code mail. Hydra
+  # sends no mail. Nothing reaches here while dev/kratos/kratos.yml keeps
+  # recovery and verification off.
+  mailpit-auth:
+    image: axllent/mailpit:v1.31.1
+    ports:
+      - "127.0.0.1:18027:8025"
+
   # ─── Observability ──────────────────────────────────────────────────────
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.165.0
@@ -146,6 +155,7 @@ services:
     volumes: [./dev/kratos:/etc/config/kratos:ro]
     depends_on:
       kratos-migrate: { condition: service_completed_successfully }
+      mailpit-auth: { condition: service_started }
 
   hydra-db:
     image: postgres:16-alpine
