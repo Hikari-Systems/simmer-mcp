@@ -1,8 +1,9 @@
 name: Build and push to GHCR
 
-# simmer's build.yml, less what simmer-mcp has no use for: no database service
-# and no SQL Server leg. Every branch builds ('**' matches '/', '*' does not);
-# :latest moves only from main.
+# The house build (hs-login-controller's): runners from the org's RUNNER_MAP
+# variable (Blacksmith), falling back to GitHub's own; images through
+# hikari-systems/hs-ci-actions. Every branch builds ('**' matches '/');
+# :latest moves only from main, as simmer's (its D-104).
 on:
   push:
     branches:
@@ -15,17 +16,11 @@ jobs:
   # Dockerfile runs it too); tests/stack.rs is #[ignore]d and needs the compose
   # stack, so it is not run here.
   check:
-    runs-on: self-hosted-public-amd64
+    runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')['linux-any-heavy'] || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6.0.2
-
-      # One Rust home per runner: the self-hosted runners on a host share a user.
-      - name: Per-runner Rust home
-        run: |
-          echo "RUSTUP_HOME=$HOME/.rustup-$RUNNER_NAME" >> "$GITHUB_ENV"
-          echo "CARGO_HOME=$HOME/.cargo-$RUNNER_NAME" >> "$GITHUB_ENV"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -48,116 +43,61 @@ jobs:
 
   build:
     needs: check
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')[matrix.runner] || (contains(matrix.runner, 'arm64') && 'ubuntu-24.04-arm' || 'ubuntu-latest') }}
     timeout-minutes: 40
     strategy:
       matrix:
         platform: [amd64, arm64]
         include:
           - platform: amd64
-            runner: self-hosted-public-amd64
+            runner: linux-x64-build
           - platform: arm64
-            runner: self-hosted-public-arm64
-    services:
-      registry:
-        image: registry:3.0
-        env:
-          REGISTRY_STORAGE: s3
-          REGISTRY_STORAGE_S3_ACCESSKEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          REGISTRY_STORAGE_S3_SECRETKEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          REGISTRY_STORAGE_S3_REGION: ${{ secrets.AWS_REGION }}
-          REGISTRY_STORAGE_S3_BUCKET: hikari-docker-registry
-          REGISTRY_HTTP_ADDR: :5000
-          REGISTRY_HTTP_SECRET: ${{ secrets.DOCKER_REGISTRY_SECRET }}
+            runner: linux-arm64-build
     steps:
-      - name: Make repo name
-        run: echo "REPO_NAME=$(echo ${{ github.repository }} | sed -e 's/^Hikari-Systems\///')" >> $GITHUB_ENV
-
       - name: Checkout repository
         uses: actions/checkout@v6.0.2
 
-      # As simmer: a buildx builder on the job's network reaches the plain-HTTP
-      # registry service by name; the layer cache lives in the same registry.
-      - name: Set up buildx
-        uses: docker/setup-buildx-action@v4
+      # The Dockerfile's last stage is the runtime image; it also runs the
+      # architecture guards. The layer cache follows the runner.
+      - name: Build and push by digest
+        uses: hikari-systems/hs-ci-actions/docker-build@v1
         with:
-          driver-opts: network=${{ job.container.network }}
-          buildkitd-config-inline: |
-            [registry."registry:5000"]
-              http = true
-              insecure = true
-
-      # The Dockerfile's last stage is the runtime image, so no --target. It
-      # also runs the architecture guards.
-      - name: Build and push to S3 registry
-        run: |
-          CACHE=registry:5000/${{ env.REPO_NAME }}:buildcache-${{ matrix.platform }}
-          docker buildx build --platform linux/${{ matrix.platform }} \
-            --cache-from type=registry,ref=$CACHE \
-            --cache-to type=registry,ref=$CACHE,mode=max,image-manifest=true,oci-mediatypes=true \
-            --provenance=false --sbom=false --push \
-            -t registry:5000/${{ env.REPO_NAME }}:${{ github.sha }}-${{ matrix.platform }} .
+          image: ghcr.io/hikari-systems/${{ github.event.repository.name }}
+          platform: ${{ matrix.platform }}
+          cache: ${{ fromJSON(vars.RUNNER_MAP || '{}')['_cache'][matrix.runner] || 'auto' }}
+          registry-token: ${{ secrets.GH_TOKEN }}
+          s3-bucket: hikari-docker-registry
+          s3-region: ${{ secrets.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          registry-http-secret: ${{ secrets.DOCKER_REGISTRY_SECRET }}
 
   merge-manifest:
-    runs-on: self-hosted-public-amd64
+    runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')['linux-any-light'] || 'ubuntu-latest' }}
     timeout-minutes: 10
     needs: build
-    services:
-      registry:
-        image: registry:3.0
-        env:
-          REGISTRY_STORAGE: s3
-          REGISTRY_STORAGE_S3_ACCESSKEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          REGISTRY_STORAGE_S3_SECRETKEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          REGISTRY_STORAGE_S3_REGION: ${{ secrets.AWS_REGION }}
-          REGISTRY_STORAGE_S3_BUCKET: hikari-docker-registry
-          REGISTRY_HTTP_ADDR: :5000
-          REGISTRY_HTTP_SECRET: ${{ secrets.DOCKER_REGISTRY_SECRET }}
-          REGISTRY_STORAGE_DELETE_ENABLED: "true"
-        ports:
-          - 5000
     steps:
-      - name: Make repo name
-        run: echo "REPO_NAME=$(echo ${{ github.repository }} | sed -e 's/^Hikari-Systems\///')" >> $GITHUB_ENV
-
-      - name: Point REGISTRY at the service
-        run: echo "REGISTRY=localhost:${{ job.services.registry.ports['5000'] }}" >> "$GITHUB_ENV"
-
-      - name: Make branch name
-        run: echo "BRANCH_NAME=$(echo ${{ github.ref }} | sed -e 's/^refs\/heads\///' -e 's/[^A-Za-z0-9_.-]/-/g')" >> $GITHUB_ENV
-
-      - name: Install skopeo
+      # The action's default also moves :latest from every branch.
+      - name: Tags
+        id: tags
         run: |
-          if ! command -v skopeo >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y skopeo
-          fi
+          {
+            echo "list<<EOF"
+            echo "$GITHUB_SHA"
+            echo "${GITHUB_REF_NAME//\//-}"
+            if [ "$GITHUB_REF" = "refs/heads/main" ]; then echo latest; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Log in to GHCR via skopeo
-        run: |
-          echo "REGISTRY_AUTH_FILE=$RUNNER_TEMP/containers-auth.json" >> "$GITHUB_ENV"
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/containers-auth.json"
-          skopeo login ghcr.io \
-            --username ${{ github.actor }} \
-            --password ${{ secrets.GH_TOKEN }}
-
-      - name: Create multi-arch manifest in S3 registry
-        run: |
-          docker manifest create --insecure ${{ env.REGISTRY }}/${{ env.REPO_NAME }}:${{ github.sha }} \
-            ${{ env.REGISTRY }}/${{ env.REPO_NAME }}:${{ github.sha }}-amd64 \
-            ${{ env.REGISTRY }}/${{ env.REPO_NAME }}:${{ github.sha }}-arm64
-          docker manifest push --purge --insecure ${{ env.REGISTRY }}/${{ env.REPO_NAME }}:${{ github.sha }}
-
-      - name: Copy multi-arch manifest from S3 registry to GHCR
-        run: |
-          TAGS="${{ github.sha }} ${{ env.BRANCH_NAME }}"
-          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            TAGS="$TAGS latest"
-          fi
-          for TAG in $TAGS; do
-            skopeo copy \
-              --all \
-              --src-tls-verify=false \
-              docker://${{ env.REGISTRY }}/${{ env.REPO_NAME }}:${{ github.sha }} \
-              docker://ghcr.io/hikari-systems/${{ env.REPO_NAME }}:${TAG}
-          done
+      - name: Merge the platform digests and tag the image
+        uses: hikari-systems/hs-ci-actions/merge-manifest@v1
+        with:
+          image: ghcr.io/hikari-systems/${{ github.event.repository.name }}
+          tags: ${{ steps.tags.outputs.list }}
+          registry-token: ${{ secrets.GH_TOKEN }}
+          s3-bucket: hikari-docker-registry
+          s3-region: ${{ secrets.AWS_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          registry-http-secret: ${{ secrets.DOCKER_REGISTRY_SECRET }}
+          save-to-s3-registry: ${{ github.ref_name == 'main' }}

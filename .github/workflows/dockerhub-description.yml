@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   sync:
-    runs-on: self-hosted-public-amd64
+    runs-on: ${{ fromJSON(vars.RUNNER_MAP || '{}')['linux-any-light'] || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Make repo name
