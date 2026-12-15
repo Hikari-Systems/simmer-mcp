@@ -878,7 +878,8 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 [[package]]
 name = "hs-utils"
 version = "0.51.0"
-source = "git+https://github.com/Hikari-Systems/hs-utils-rs?tag=v0.51.0#fb98f7613623bf061bef23bccd472aaca6b1a361"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a1808b53d78db9407d4bb760cbda8c96fbd94766afa15b8789d153128a84594"
 dependencies = [
  "anyhow",
  "async-graphql",

@@ -27,7 +27,7 @@ reqwest       = { version = "0.12", default-features = false, features = ["rustl
 anyhow        = "1"
 thiserror     = "2"
 tracing       = "0.1"
-hs-utils      = { git = "https://github.com/Hikari-Systems/hs-utils-rs", tag = "v0.51.0", default-features = false, features = ["mcp-resource-server", "otel-axum"] }
+hs-utils      = { version = "0.51.0", default-features = false, features = ["mcp-resource-server", "otel-axum"] }
 
 [dev-dependencies]
 archunit = "0.0.4"

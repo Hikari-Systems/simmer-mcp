@@ -87,6 +87,9 @@ the person who made it, as a config write does.
   hs-login-controller's DCR proxy (`/api/dcr/register`) is the path, as for the
   other Hikari MCP servers, but no automated test drives it. The e2e tests use a
   hand-registered confidential client.
-- **hs-login-controller exports nothing to the collector.** `otel.enabled` and
-  `apiKeyRequired: false` are set and its spans still do not arrive. It is not
-  needed for observing Simmer.
+- **hs-login-controller exports nothing to the collector.** The stack runs
+  `ghcr.io/hikari-systems/hs-login-controller:develop`, and that image was built on
+  2026-05-17, before the controller gained OpenTelemetry (db18190, 2026-11-10).
+  Its config's `otel` block is ignored. A current build would export. Building
+  it from `../hs-login-controller` in compose, as Simmer is built, would fix
+  this.
