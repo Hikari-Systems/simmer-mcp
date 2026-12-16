@@ -1,7 +1,7 @@
 # simmer-mcp
 
 <!-- current-version: source of truth for the release number. Keep in sync with the git tag, DOCKERHUB.md, and Cargo.toml; enforced by the release CI. -->
-**Current version: `v0.1.0`** ([all releases](https://github.com/Hikari-Systems/simmer-mcp/releases))
+**Current version: `v0.2.0`** ([all releases](https://github.com/Hikari-Systems/simmer-mcp/releases))
 
 An MCP server for managing one [Simmer](https://github.com/Hikari-Systems/simmer) — the SMTP relay that warms up
 a new sending domain. Through it an MCP client (Claude Code, Claude Desktop, …)
@@ -12,6 +12,18 @@ graduate, quota reset, and the routing dry run.
 It talks to Simmer's admin API (SPEC §9 and §9.7) with one named bearer token,
 and puts each person's email on every call (`X-Simmer-Comment: by:<email>`) so
 Simmer's audit line says who did it.
+
+## Two transports
+
+- **HTTP** (the default): streamable HTTP at `/mcp`, behind OIDC, for many
+  people. The rest of this README is about it.
+- **stdio** (`server.transport: stdio`): for one person. The MCP client starts
+  the process and talks to it on stdin/stdout; there is no OIDC. What it may do
+  is `access.stdioGrant` (`read`, the default, or `write`), and Simmer's audit
+  line names `access.stdioActor`. Logs go to stderr. Run it where Simmer's
+  admin port is reachable — for an admin port bound to localhost, on the Simmer
+  host over SSH (`ssh -T <host> docker run -i --network host …`; DOCKERHUB.md
+  has the whole command). DECISIONS.md M-007.
 
 ## Who may use it
 

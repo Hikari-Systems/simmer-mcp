@@ -112,6 +112,26 @@ The configuration endpoints already recorded the comment; the mutations did not.
 This was added in Simmer (commit 370cd1e) so that a pause or an allowance names
 the person who made it, as a config write does.
 
+## M-007 — A stdio transport, for one person on one machine
+
+`server.transport: stdio` serves MCP on stdin/stdout to the client that started
+the process, typically `ssh <simmer host> docker run -i … hikarisystems/simmer-mcp`
+from Claude Code. It exists because a Simmer's admin port is usually bound to
+localhost, and running the container next to Simmer reaches it with no tunnel,
+no public URL and no identity stack.
+
+- **No OIDC.** Whoever can start the process is the caller, so access is
+  configuration: `access.stdioGrant` (`read` by default, or `write`) and
+  `access.stdioActor`, the name Simmer's audit line records (`by:<actor>`). The
+  same `Caller` type carries it, so `tools/list` hides the write tools from a
+  read grant and each write tool refuses one, exactly as over HTTP.
+- **Logs go to stderr.** stdout is the protocol, and hs-utils' `otel::init`
+  writes to stdout, so stdio installs its own `tracing-subscriber` fmt layer on
+  stderr and exports no OTel. `tests/stdio.rs` asserts every stdout line is
+  JSON-RPC.
+- **`healthcheck` passes** when `server__transport=stdio`: there is no port, and
+  the process lives as long as its client.
+
 ## Not done
 
 - **Claude Code's own login through DCR is not exercised by the tests.**

@@ -1,5 +1,9 @@
 //! The composition root: configuration, telemetry, the OIDC resource server,
 //! the access gate, the MCP transport, the login page, and shutdown.
+//!
+//! Two transports (M-007): streamable HTTP behind OIDC (the default), and
+//! stdio, where the MCP client that started the process is the only caller
+//! and `access.stdioGrant` / `access.stdioActor` say what it may do.
 
 use std::{collections::BTreeSet, net::TcpStream, sync::Arc, time::Duration};
 
@@ -17,6 +21,7 @@ use hs_utils::mcp_resource_server::{
     AuthExtension, KratosUserResolver, McpAuthStores, apply_mcp_auth, metadata::prm_url,
     middleware::auth_middleware,
 };
+use rmcp::ServiceExt;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -24,7 +29,7 @@ use serde_json::json;
 use simmer_mcp::{
     access::{AccessLists, Caller, WriteRefusal},
     clients::simmer::SimmerClient,
-    config,
+    config::{self, AppConfig, Transport},
     tools::{SimmerMcp, called_tools},
 };
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -48,6 +53,9 @@ async fn main() -> Result<()> {
     }
 
     let cfg = config::load()?;
+    if cfg.server.transport == Transport::Stdio {
+        return run_stdio(cfg).await;
+    }
     let otel = hs_utils::otel::init(&cfg.log.level, &cfg.otel)?;
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut sigint = signal(SignalKind::interrupt())?;
@@ -141,6 +149,54 @@ async fn main() -> Result<()> {
         .await?;
 
     flush_otel_and_exit(otel).await
+}
+
+/// The stdio transport (M-007): MCP on stdin/stdout for the one client that
+/// started this process. stdout carries the protocol and nothing else, so logs
+/// go to stderr, which an MCP client keeps as the server's log. No OIDC and no
+/// OTel export: the caller is `access.stdioActor` with `access.stdioGrant`.
+async fn run_stdio(cfg: AppConfig) -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_target(false)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_new(&cfg.log.level)
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+    let caller = cfg.stdio_caller()?;
+    let simmer = Arc::new(
+        SimmerClient::new(
+            &cfg.simmer.url,
+            &cfg.simmer.token,
+            cfg.simmer.request_timeout(),
+            cfg.simmer.restart_timeout(),
+        )
+        .context("Simmer client")?,
+    );
+    tracing::info!(
+        simmer.url = %cfg.simmer.url,
+        access.grant = caller.grant().as_str(),
+        access.actor = %caller.email,
+        "simmer-mcp serving MCP on stdio"
+    );
+    let service = SimmerMcp::with_caller(simmer, caller)
+        .serve(rmcp::transport::stdio())
+        .await
+        .context("start the stdio MCP session")?;
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sigint = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        ended = service.waiting() => {
+            ended.context("stdio MCP session")?;
+            tracing::info!("stdin closed: shutting down");
+        }
+        signal_name = shutdown_signal(&mut sigterm, &mut sigint) => {
+            tracing::info!(shutdown.signal = signal_name, "shutting down");
+        }
+    }
+    Ok(())
 }
 
 /// The access lists, the write tools, and the resource URL for a step-up hint.
@@ -245,8 +301,12 @@ async fn auth_page() -> Response {
     resp
 }
 
-/// `simmer-mcp healthcheck`: can the configured port be reached?
+/// `simmer-mcp healthcheck`: can the configured port be reached? A stdio
+/// server has no port; it is alive for as long as its client keeps it.
 fn healthcheck() -> Result<()> {
+    if std::env::var("server__transport").is_ok_and(|t| t.trim().eq_ignore_ascii_case("stdio")) {
+        return Ok(());
+    }
     let port = std::env::var("server__port").unwrap_or_else(|_| "3000".to_string());
     TcpStream::connect_timeout(
         &format!("127.0.0.1:{port}").parse()?,

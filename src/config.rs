@@ -1,8 +1,10 @@
 //! Service configuration: `config.json`, the `/sandbox` overlay, `a__b` env
 //! overrides and `[SECRET]:` files, through hs-utils' layered loader.
 //!
-//! One Simmer per MCP server (`simmer.url`); the OIDC resource-server settings
-//! under `oidc`; the two access lists under `access`.
+//! One Simmer per MCP server (`simmer.url`); the transport under
+//! `server.transport` (`http`, the default, or `stdio`: M-007); the OIDC
+//! resource-server settings under `oidc` (HTTP only); the two access lists, and
+//! the stdio caller, under `access`.
 
 use std::time::Duration;
 
@@ -11,7 +13,7 @@ use hs_utils::mcp_resource_server::McpAuthConfig;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use crate::access::{SCOPE_READ, SCOPE_WRITE};
+use crate::access::{Caller, Grant, SCOPE_READ, SCOPE_WRITE};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AppConfig {
@@ -22,6 +24,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub otel: hs_utils::otel::OtelConfig,
     pub simmer: SimmerConfig,
+    /// Required for the HTTP transport; unused over stdio.
+    #[serde(default)]
     pub oidc: OidcConfig,
     #[serde(default)]
     pub access: AccessConfig,
@@ -41,6 +45,9 @@ pub struct ServerConfig {
     /// (rmcp's DNS-rebinding check).
     #[serde(default, deserialize_with = "csv_or_list")]
     pub allowed_hosts: Vec<String>,
+    /// How MCP clients reach this server (M-007).
+    #[serde(default)]
+    pub transport: Transport,
 }
 
 impl Default for ServerConfig {
@@ -49,8 +56,20 @@ impl Default for ServerConfig {
             port: default_port(),
             host: default_host(),
             allowed_hosts: Vec::new(),
+            transport: Transport::default(),
         }
     }
+}
+
+/// `http`: streamable HTTP behind OIDC, for many people. `stdio`: one MCP
+/// client that started this process, on stdin/stdout, with no OIDC; who it
+/// is and what it may do are `access.stdioActor` and `access.stdioGrant`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    #[default]
+    Http,
+    Stdio,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -98,13 +117,15 @@ impl SimmerConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OidcConfig {
     /// The authorization server's issuer URL (Hydra's `urls.self.issuer`).
+    #[serde(default)]
     pub issuer: String,
     /// This MCP server's canonical URL, which is also the access token's
     /// required `aud` and the protected-resource id (RFC 8707/9728).
+    #[serde(default)]
     pub audience: String,
     /// JWKS endpoint, when it should not be discovered from the issuer (inside
     /// a compose network the issuer's public name may not resolve).
@@ -117,16 +138,43 @@ pub struct OidcConfig {
     pub claims_namespace: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessConfig {
     #[serde(default, deserialize_with = "csv_or_list")]
     pub read_write_emails: Vec<String>,
     #[serde(default, deserialize_with = "csv_or_list")]
     pub read_only_emails: Vec<String>,
+    /// Over stdio: `read` (the default) or `write`. Read hides the write tools.
+    #[serde(default = "default_stdio_grant")]
+    pub stdio_grant: String,
+    /// Over stdio: the name written into Simmer's audit comment (`by:<actor>`)
+    /// in place of a signed-in person's email.
+    #[serde(default = "default_stdio_actor")]
+    pub stdio_actor: String,
 }
 
 impl AppConfig {
+    /// The one caller of a stdio server, from `access.stdioGrant` and
+    /// `access.stdioActor`. Over stdio the person who can start the process
+    /// is the person this names, so the grant is all there is (M-007).
+    pub fn stdio_caller(&self) -> Result<Caller> {
+        let grant = match self.access.stdio_grant.trim().to_ascii_lowercase().as_str() {
+            "" | "read" => Grant::Read,
+            "write" => Grant::Write,
+            other => bail!("access.stdioGrant is {other:?}: expected read or write"),
+        };
+        let actor = self.access.stdio_actor.trim();
+        if actor.is_empty() {
+            bail!("access.stdioActor is empty");
+        }
+        Ok(Caller {
+            email: actor.to_string(),
+            listed: grant,
+            token: grant,
+        })
+    }
+
     /// The hs-utils resource-server settings, with the audience checked.
     pub fn mcp_auth(&self) -> Result<McpAuthConfig> {
         if self.oidc.issuer.trim().is_empty() {
@@ -242,6 +290,27 @@ fn default_log_level() -> String {
     "info".to_string()
 }
 
+/// By hand, so an absent `access` block gets the same stdio defaults as an
+/// empty one (a derived `Default` would leave `stdioActor` empty).
+impl Default for AccessConfig {
+    fn default() -> Self {
+        Self {
+            read_write_emails: Vec::new(),
+            read_only_emails: Vec::new(),
+            stdio_grant: default_stdio_grant(),
+            stdio_actor: default_stdio_actor(),
+        }
+    }
+}
+
+fn default_stdio_grant() -> String {
+    "read".to_string()
+}
+
+fn default_stdio_actor() -> String {
+    "stdio".to_string()
+}
+
 fn default_request_timeout() -> u32 {
     30
 }
@@ -292,6 +361,52 @@ mod tests {
         .unwrap();
         assert_eq!(a.read_write_emails, vec!["a@x.test", "b@x.test"]);
         assert_eq!(a.read_only_emails, vec!["c@x.test"]);
+    }
+
+    fn with(v: Value) -> AppConfig {
+        let mut base = json!({
+            "simmer": { "url": "http://127.0.0.1:8080", "token": "t" }
+        });
+        if let (Value::Object(b), Value::Object(extra)) = (&mut base, v) {
+            b.extend(extra);
+        }
+        serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn transport_defaults_to_http_and_needs_no_oidc_block_to_parse() {
+        let c = with(json!({}));
+        assert_eq!(c.server.transport, Transport::Http);
+        assert!(
+            c.mcp_auth().is_err(),
+            "HTTP still refuses to run without an issuer"
+        );
+        let s = with(json!({ "server": { "transport": "stdio" } }));
+        assert_eq!(s.server.transport, Transport::Stdio);
+    }
+
+    #[test]
+    fn the_stdio_caller_is_read_only_unless_configured_otherwise() {
+        let c = with(json!({ "server": { "transport": "stdio" } }))
+            .stdio_caller()
+            .unwrap();
+        assert_eq!(c.email, "stdio");
+        assert!(!c.may_write());
+        let w = with(json!({ "access": { "stdioGrant": " Write ", "stdioActor": "ops" } }))
+            .stdio_caller()
+            .unwrap();
+        assert_eq!(w.email, "ops");
+        assert!(w.may_write());
+        assert!(
+            with(json!({ "access": { "stdioGrant": "admin" } }))
+                .stdio_caller()
+                .is_err()
+        );
+        assert!(
+            with(json!({ "access": { "stdioActor": " " } }))
+                .stdio_caller()
+                .is_err()
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "simmer-mcp"
-version = "0.1.0"
+version = "0.2.0"
 license = "Apache-2.0"
 edition = "2024"
 publish = false
@@ -15,7 +15,7 @@ name = "simmer-mcp"
 path = "src/main.rs"
 
 [dependencies]
-rmcp          = { version = "3.12", features = ["server", "transport-streamable-http-server"] }
+rmcp          = { version = "3.12", features = ["server", "transport-streamable-http-server", "transport-io"] }
 axum          = { version = "0.8", features = ["http1", "tokio"] }
 tokio         = { version = "1", features = ["full"] }
 tokio-util    = "0.7"
@@ -28,6 +28,8 @@ reqwest       = { version = "0.12", default-features = false, features = ["rustl
 anyhow        = "1"
 thiserror     = "2"
 tracing       = "0.1"
+# The stdio transport logs to stderr (stdout is the protocol): M-007.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 hs-utils      = { version = "0.51.0", default-features = false, features = ["mcp-resource-server", "otel-axum"] }
 
 [dev-dependencies]

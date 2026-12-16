@@ -33,6 +33,10 @@ pub struct SimmerMcp {
     simmer: Arc<SimmerClient>,
     session: u32,
     tool_router: ToolRouter<SimmerMcp>,
+    /// The caller for every request when there is no HTTP request to carry one
+    /// (the stdio transport, M-007). Over HTTP it is `None` and the access gate
+    /// puts the caller on each request instead.
+    fixed_caller: Option<Caller>,
 }
 
 impl SimmerMcp {
@@ -43,6 +47,43 @@ impl SimmerMcp {
             simmer,
             session,
             tool_router: Self::tool_router(),
+            fixed_caller: None,
+        }
+    }
+
+    /// For the stdio transport: one caller, fixed by configuration, for the
+    /// whole process (M-007).
+    pub fn with_caller(simmer: Arc<SimmerClient>, caller: Caller) -> Self {
+        Self {
+            fixed_caller: Some(caller),
+            ..Self::new(simmer)
+        }
+    }
+
+    /// The caller the HTTP access gate put on this request, or else the fixed
+    /// stdio caller.
+    fn caller_of(&self, ctx: &RequestContext<RoleServer>) -> Option<Caller> {
+        ctx.extensions
+            .get::<http::request::Parts>()
+            .and_then(|p| p.extensions.get::<Caller>().cloned())
+            .or_else(|| self.fixed_caller.clone())
+    }
+
+    /// The caller, when they may write. Over HTTP the gate has already refused
+    /// anyone else; this is the second check, so a tool never relies on the
+    /// first alone, and over stdio it is the only one.
+    #[allow(clippy::result_large_err)]
+    fn writer(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<Caller, Result<CallToolResult, ErrorData>> {
+        match self.caller_of(ctx) {
+            Some(c) if c.may_write() => Ok(c),
+            Some(c) => Err(err_text(format!(
+                "{} may not change Simmer with this token",
+                c.email
+            ))),
+            None => Err(err_text("no caller on this request")),
         }
     }
 
@@ -82,12 +123,6 @@ pub fn called_tools(body: &[u8]) -> Vec<String> {
                 .map(str::to_string)
         })
         .collect()
-}
-
-fn caller_of(ctx: &RequestContext<RoleServer>) -> Option<Caller> {
-    ctx.extensions
-        .get::<http::request::Parts>()
-        .and_then(|p| p.extensions.get::<Caller>().cloned())
 }
 
 // ─── Parameters ───────────────────────────────────────────────────────────
@@ -332,7 +367,7 @@ impl SimmerMcp {
         Parameters(_): Parameters<NoParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        match caller_of(&ctx) {
+        match self.caller_of(&ctx) {
             Some(c) => ok_json(json!({
                 "email": c.email,
                 "grant": c.grant().as_str(),
@@ -438,7 +473,7 @@ impl SimmerMcp {
         Parameters(p): Parameters<ReplaceParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let caller = match writer(&ctx) {
+        let caller = match self.writer(&ctx) {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -462,7 +497,7 @@ impl SimmerMcp {
         Parameters(p): Parameters<PatchParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let caller = match writer(&ctx) {
+        let caller = match self.writer(&ctx) {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -487,7 +522,7 @@ impl SimmerMcp {
         Parameters(p): Parameters<RestorePreviousParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let caller = match writer(&ctx) {
+        let caller = match self.writer(&ctx) {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -511,7 +546,7 @@ impl SimmerMcp {
         Parameters(p): Parameters<ScheduleParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let caller = match writer(&ctx) {
+        let caller = match self.writer(&ctx) {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -540,7 +575,7 @@ impl SimmerMcp {
         Parameters(p): Parameters<CommentParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let caller = match writer(&ctx) {
+        let caller = match self.writer(&ctx) {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -665,7 +700,7 @@ impl SimmerMcp {
         Parameters(p): Parameters<DryRunParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let who = caller_of(&ctx).map(|c| c.email).unwrap_or_default();
+        let who = self.caller_of(&ctx).map(|c| c.email).unwrap_or_default();
         let body = json!({
             "recipients": p.recipients,
             "envelope_from": p.envelope_from,
@@ -808,7 +843,7 @@ impl SimmerMcp {
         Parameters(p): Parameters<ResetParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        let caller = match writer(&ctx) {
+        let caller = match self.writer(&ctx) {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -838,7 +873,7 @@ impl SimmerMcp {
         body: Body,
         comment: Option<&str>,
     ) -> Result<CallToolResult, ErrorData> {
-        let caller = match writer(ctx) {
+        let caller = match self.writer(ctx) {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -901,7 +936,7 @@ impl ServerHandler for SimmerMcp {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let may_write = caller_of(&context).is_some_and(|c| c.may_write());
+        let may_write = self.caller_of(&context).is_some_and(|c| c.may_write());
         let tools = self
             .tool_router
             .list_all()
@@ -916,20 +951,6 @@ impl ServerHandler for SimmerMcp {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
-
-/// The caller, when they may write. The HTTP gate has already refused anyone
-/// else; this is the second check, so a tool never relies on the first alone.
-#[allow(clippy::result_large_err)]
-fn writer(ctx: &RequestContext<RoleServer>) -> Result<Caller, Result<CallToolResult, ErrorData>> {
-    match caller_of(ctx) {
-        Some(c) if c.may_write() => Ok(c),
-        Some(c) => Err(err_text(format!(
-            "{} may not change Simmer with this token",
-            c.email
-        ))),
-        None => Err(err_text("no caller on this request")),
-    }
-}
 
 /// `by:<email>`, then the user's comment: what Simmer's audit line records.
 fn comment_for(caller: &Caller, comment: Option<&str>) -> String {
